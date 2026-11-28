@@ -1,6 +1,27 @@
 import Foundation
 
 enum InstallmentPlan {
+    enum DeletionScope: CaseIterable {
+        case single, following, all
+    }
+
+    static func records(for record: TxRecord, among records: [TxRecord]) -> [TxRecord] {
+        guard let groupID = record.installmentGroupID else { return [record] }
+        return records.filter { $0.installmentGroupID == groupID }.sorted {
+            if $0.installmentIndex != $1.installmentIndex { return $0.installmentIndex < $1.installmentIndex }
+            if $0.date != $1.date { return $0.date < $1.date }
+            return $0.createdAt < $1.createdAt
+        }
+    }
+
+    static func deletionTargets(for record: TxRecord, scope: DeletionScope,
+                                among records: [TxRecord]) -> [TxRecord] {
+        if scope == .single { return record.isTrashed ? [] : [record] }
+        return self.records(for: record, among: records).filter {
+            !$0.isTrashed && (scope == .all || $0.installmentIndex >= record.installmentIndex)
+        }
+    }
+
     /// Whole cents guarantee positive installments and an exact total, including tiny amounts.
     static func amounts(total: Double, periods: Int) -> [Double] {
         guard total.isFinite, total > 0, total < 1_000_000_000, (2...60).contains(periods) else { return [] }

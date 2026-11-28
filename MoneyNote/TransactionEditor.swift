@@ -37,11 +37,19 @@ struct TransactionEditor: View {
     @EnvironmentObject private var session: AppSession
     @Query(sort: \CategoryModel.sortOrder) private var categories: [CategoryModel]
     @Query private var ledgers: [LedgerModel]
+    @Query private var installments: [TxRecord]
     @AppStorage("selectedLedger") private var currentLedger = LedgerChoice.legacyKey
     @AppStorage("transactionDraft") private var draftRaw = ""
 
     var editing: TxRecord? = nil
     var initialDate: Date? = nil
+
+    init(editing: TxRecord? = nil, initialDate: Date? = nil) {
+        self.editing = editing
+        self.initialDate = initialDate
+        let groupID = editing?.installmentGroupID ?? UUID()
+        _installments = Query(filter: #Predicate<TxRecord> { $0.installmentGroupID == groupID })
+    }
 
     @State private var step: EntryStep = .amount
     @State private var direction = 1
@@ -63,6 +71,7 @@ struct TransactionEditor: View {
     @State private var baseline = ""
     @State private var confirmDiscard = false
     @State private var confirmDelete = false
+    @State private var showingInstallments = false
     @State private var saveError: String?
     @State private var restoredDraft = false
     @State private var clearOnNextInput = false
@@ -167,7 +176,16 @@ struct TransactionEditor: View {
                     } label: { Label("取消", systemImage: "xmark") }
                         .accessibilityIdentifier("entryCancel")
                 }
-                if editing != nil && step == .details {
+                if let editing, editing.installmentGroupID != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            EntryFeedback.tap()
+                            showingInstallments = true
+                        } label: { Label("整组分期", systemImage: "list.bullet") }
+                        .accessibilityIdentifier("showInstallmentGroup")
+                    }
+                }
+                if editing != nil {
                     ToolbarItem(placement: .bottomBar) {
                         Button(role: .destructive) {
                             EntryFeedback.tap()
@@ -179,16 +197,25 @@ struct TransactionEditor: View {
                 }
             }
             .sheet(isPresented: $managingCategories) { CategoryManagerView() }
+            .sheet(isPresented: $showingInstallments, onDismiss: {
+                if editing?.isTrashed == true { dismiss() }
+            }) {
+                if let editing { InstallmentGroupView(record: editing) }
+            }
             .protectDraft(dirty, confirming: $confirmDiscard) {
                 if editing == nil { draftRaw = "" }
                 dismiss()
             }
-            .confirmationDialog("将这笔账移到最近删除？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("移到最近删除", role: .destructive) {
-                    if let editing, session.delete([editing], in: context) { dismiss() }
+            .confirmationDialog("删除哪些记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                if let editing {
+                    InstallmentDeleteButtons(record: editing, records: installments) { scope in
+                        let targets = InstallmentPlan.deletionTargets(for: editing, scope: scope, among: installments)
+                        if session.delete(targets, in: context) { dismiss() }
+                    }
                 }
+                Button("取消", role: .cancel) {}
             } message: {
-                Text("只处理当前这一笔，可在设置中恢复。其他分期不受影响。")
+                Text("所选记录会移到最近删除，可撤销或恢复。")
             }
             .alert("未能保存", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
                 Button("好") { saveError = nil }

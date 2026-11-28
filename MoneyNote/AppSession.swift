@@ -49,8 +49,10 @@ final class AppSession: ObservableObject {
     }
     @discardableResult
     func delete(_ records: [TxRecord], in context: ModelContext) -> Bool {
+        let records = records.filter { !$0.isTrashed }
         guard !records.isEmpty else { return false }
-        for record in records { record.deletedAt = .now }
+        let deletedAt = Date.now
+        for record in records { record.deletedAt = deletedAt }
         do {
             try context.save()
             saved("已移到最近删除 · \(records.count) 笔", undo: { [weak self] in

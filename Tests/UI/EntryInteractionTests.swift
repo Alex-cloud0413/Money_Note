@@ -230,6 +230,51 @@ final class EntryInteractionTests: XCTestCase {
         XCTAssertTrue(delete.waitForExistence(timeout: 3))
     }
 
+    func testInstallmentGroupCanDeleteFollowingAndAllWithUndo() throws {
+        app.buttons["addTransaction"].tap()
+        visibleButton("清空").tap()
+        visibleButton("9").tap()
+        visibleButton("0").tap()
+        visibleButton("entryNext").tap()
+        visibleButton("餐饮").tap()
+        visibleButton("不分子类").tap()
+        let toggle = app.switches["分期"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+        toggle.tap()
+        visibleButton("saveTransaction").tap()
+        XCTAssertTrue(app.buttons["addTransaction"].waitForExistence(timeout: 5))
+        if app.buttons["关闭提示"].exists { app.buttons["关闭提示"].tap() }
+        app.buttons["下个月"].firstMatch.tap()
+
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "分期 2/3")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        app.buttons["删除"].tap()
+        let following = app.buttons["删除这一笔及后续（2 笔）"]
+        XCTAssertTrue(following.waitForExistence(timeout: 3))
+        following.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 4))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+
+        snapshot("installment-undo-before-edit")
+        row.tap()
+        let group = app.buttons["showInstallmentGroup"]
+        XCTAssertTrue(group.waitForExistence(timeout: 3), app.debugDescription)
+        group.tap()
+        XCTAssertTrue(app.navigationBars["整组分期"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "首笔 ")).firstMatch.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "installmentGroupRow").count, 3)
+        app.buttons["deleteInstallmentGroup"].tap()
+        let whole = app.buttons["删除整组分期（3 笔）"]
+        XCTAssertTrue(whole.waitForExistence(timeout: 3))
+        whole.tap()
+        XCTAssertTrue(app.buttons["addTransaction"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+    }
+
     func testTabsShareMonthAndSettingsCanClose() throws {
         XCTAssertTrue(app.buttons["上个月"].firstMatch.isHittable)
         app.buttons["上个月"].firstMatch.tap()

@@ -19,6 +19,8 @@ struct ContentView: View {
     @State private var todayExpanded = false
     @State private var editingRecord: TxRecord?
     @State private var editingSubscription: SubscriptionModel?
+    @State private var managingInstallment: TxRecord?
+    @State private var deletingInstallment: TxRecord?
     private var todayExpenses: [TxRecord] {
         transactions.filter {
             !$0.isTrashed && $0.ledgerKey == ledger && $0.type == .expense &&
@@ -56,6 +58,19 @@ struct ContentView: View {
                 .sheet(item: $editingRecord) { TransactionEditor(editing: $0) }
                 .sheet(item: $editingSubscription) { SubscriptionEditor(editing: $0) }
                 .sheet(isPresented: $showingSettings) { SettingsView() }
+                .sheet(item: $managingInstallment) { InstallmentGroupView(record: $0) }
+                .confirmationDialog("删除哪些记录？", isPresented: Binding(
+                    get: { deletingInstallment != nil },
+                    set: { if !$0 { deletingInstallment = nil } }
+                ), titleVisibility: .visible, presenting: deletingInstallment) { record in
+                    InstallmentDeleteButtons(record: record, records: transactions) { scope in
+                        let targets = InstallmentPlan.deletionTargets(for: record, scope: scope, among: transactions)
+                        session.delete(targets, in: context)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: { _ in
+                    Text("所选记录会移到最近删除，可撤销或恢复。")
+                }
         }
     }
     private func summary(records: [TxRecord]) -> some View {
@@ -197,12 +212,16 @@ struct ContentView: View {
         Button { edit(record) } label: {
             TransactionRow(transaction: record, subscription: subscription(for: record),
                            mutesAllAllocations: mutesAllAllocations)
+                .contentShape(Rectangle())
         }
             .buttonStyle(.plain).listRowBackground(Color.clear)
             .listRowSeparator(.hidden).listRowInsets(ledgerRowInsets)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if record.isSubscription {
                     Button("管理订阅") { edit(record) }.tint(PaperTheme.accent)
+                } else if record.installmentGroupID != nil {
+                    Button("删除") { deletingInstallment = record }.tint(.red)
+                    Button("整组分期") { managingInstallment = record }.tint(PaperTheme.accent)
                 } else {
                     Button("删除", role: .destructive) { session.delete([record], in: context) }
                 }

@@ -16,6 +16,7 @@ struct AuditChecks {
             print("PASS: renamed categories, monthly budgets and recoverable deletion survive restart")
             return
         }
+        try installmentDeletionChecks(context)
         let today = Calendar.current.startOfDay(for: .now)
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
         let future = Calendar.current.date(byAdding: .month, value: 2, to: today)!
@@ -103,6 +104,52 @@ struct AuditChecks {
         print("PASS: calculator invalid arithmetic and CSV escaping")
         try context.save()
     }
+    @MainActor private static func installmentDeletionChecks(_ context: ModelContext) throws {
+        let start = Calendar.current.startOfDay(for: .now)
+        let groupID = UUID()
+        let anotherID = UUID()
+        let records = (0..<365).map { index in
+            let record = TxRecord(amount: 2.93, type: .expense, categoryName: "其他", categoryIcon: "",
+                                  note: "installment-deletion-audit",
+                                  date: Calendar.current.date(byAdding: .day, value: index, to: start)!,
+                                  installmentGroupID: groupID, installmentIndex: index + 1, installmentCount: 365)
+            record.allocation = .day
+            context.insert(record)
+            return record
+        }
+        // Dates, labels and ledger edits must not split an existing group or join unrelated groups.
+        records[0].date = Calendar.current.date(byAdding: .year, value: 2, to: start)!
+        records[2].ledgerKey = "work"
+        records[3].note = "edited label"
+        records[1].deletedAt = start
+        let unrelated = TxRecord(amount: 2.93, type: .expense, categoryName: "其他", categoryIcon: "",
+                                 note: records[0].note, installmentGroupID: anotherID,
+                                 installmentIndex: 1, installmentCount: 365)
+        context.insert(unrelated)
+        let orphan = TxRecord(amount: 2.93, type: .expense, categoryName: "其他", categoryIcon: "",
+                             note: records[0].note, installmentIndex: 2, installmentCount: 3)
+        context.insert(orphan)
+        try context.save()
+        let all = try context.fetch(FetchDescriptor<TxRecord>())
+        let selected = records[10]
+        precondition(InstallmentPlan.records(for: selected, among: all).first === records[0])
+        precondition(InstallmentPlan.deletionTargets(for: selected, scope: .single, among: all).count == 1)
+        let following = InstallmentPlan.deletionTargets(for: selected, scope: .following, among: all)
+        precondition(following.count == 355 && following.first === selected && following.last === records.last)
+        let whole = InstallmentPlan.deletionTargets(for: selected, scope: .all, among: all)
+        precondition(whole.count == 364 && !whole.contains { $0 === unrelated || $0 === orphan || $0 === records[1] })
+        precondition(InstallmentPlan.deletionTargets(for: orphan, scope: .all, among: all).count == 1)
+        for record in whole { record.deletedAt = start }
+        try context.save()
+        precondition(InstallmentPlan.deletionTargets(for: selected, scope: .all, among: all).isEmpty)
+        precondition(!unrelated.isTrashed && !orphan.isTrashed)
+        for record in whole { record.deletedAt = nil }
+        try context.save()
+        precondition(InstallmentPlan.deletionTargets(for: selected, scope: .all, among: all).count == 364)
+        precondition(records[1].deletedAt == start)
+        print("PASS: 365-day group selection, following scope, edited dates and ledgers, soft delete and restore")
+    }
+
     @MainActor private static func dailyAllocation(_ context: ModelContext) throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
