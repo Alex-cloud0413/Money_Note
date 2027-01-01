@@ -5,72 +5,74 @@ struct BudgetView: View {
     @EnvironmentObject private var session: AppSession
     @Query(sort: \BudgetModel.sortOrder) private var allBudgets: [BudgetModel]
     @Query private var transactions: [TxRecord]
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
     @State private var editing: BudgetModel?
     @State private var addingTotal = false
     @State private var addingCategory = false
     var body: some View {
-        let budgets = BudgetRules.effective(allBudgets, ledger: ledger, month: session.month)
-        let expenses = budgets.isEmpty ? [] : LedgerAnalytics.records(transactions, ledger: ledger, month: session.month, type: .expense)
-        let totalSpent = expenses.reduce(0) { $0 + $1.amount }
-        let spentByCategory = expenses.reduce(into: [String: Double]()) { totals, record in
-            totals[record.categoryName, default: 0] += record.amount
-        }
+        let budgets = BudgetRules.effective(allBudgets, month: session.month)
+        let records = budgets.isEmpty ? [] : LedgerAnalytics.timeline(transactions, month: session.month)
+        let totalSpent = LedgerAnalytics.detailExpenseTotal(records)
+        let spentByCategory = Dictionary(grouping: records, by: \.categoryName)
+            .mapValues { LedgerAnalytics.detailExpenseTotal($0) }
 
-        NavigationStack {
-            VStack(spacing: 0) {
-                LedgerMonthHeader(month: $session.month)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        if let total = budgets.first(where: \.isTotal) {
-                            Button { editing = total } label: {
-                                BudgetProgressCard(title: "总预算", icon: "circle.dashed", spent: totalSpent, limit: total.amount)
-                            }.buttonStyle(.plain)
-                        } else {
-                            Button("设置本月总预算") { addingTotal = true }.buttonStyle(PrimaryButtonStyle())
-                        }
-                        HStack {
-                            Text("分类预算").font(.headline); Spacer()
-                            Button { addingCategory = true } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                                .accessibilityLabel("添加分类预算")
-                        }
-                        ForEach(budgets.filter { !$0.isTotal }) { budget in
-                            Button { editing = budget } label: {
-                                BudgetProgressCard(title: budget.categoryName, icon: "", spent: spentByCategory[budget.categoryName, default: 0], limit: budget.amount)
-                            }.buttonStyle(.plain)
-                        }
-                    }.padding(20).readableWidth()
-                }
-            }.readableWidth(1200).paperScreen().navigationTitle("预算").navigationBarTitleDisplayMode(.inline)
-                .sheet(item: $editing) { BudgetEditView(budget: $0, month: session.month) }
-                .sheet(isPresented: $addingTotal) { BudgetEditView(budget: nil, isTotalNew: true, month: session.month) }
-                .sheet(isPresented: $addingCategory) { BudgetEditView(budget: nil, month: session.month) }
-        }
+        VStack(spacing: 0) {
+            LedgerMonthHeader(month: $session.month)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let total = budgets.first(where: \.isTotal) {
+                        Button { editing = total } label: {
+                            BudgetProgressCard(title: "总预算", spent: totalSpent, limit: total.amount)
+                                .ledgerPanel()
+                        }.buttonStyle(.plain)
+                    } else {
+                        Button("设置本月总预算") { addingTotal = true }.buttonStyle(PrimaryButtonStyle())
+                    }
+                    HStack {
+                        Text("分类预算").font(.headline); Spacer()
+                        Button { addingCategory = true } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+                            .accessibilityLabel("添加分类预算")
+                    }
+                    ForEach(budgets.filter { !$0.isTotal }) { budget in
+                        Button { editing = budget } label: {
+                            BudgetProgressCard(title: budget.categoryName, spent: spentByCategory[budget.categoryName, default: 0], limit: budget.amount)
+                                .ledgerPanel()
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(20).readableWidth()
+            }
+        }.readableWidth(1200).paperScreen().navigationTitle("预算").navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $editing) { BudgetEditView(budget: $0, month: session.month) }
+            .sheet(isPresented: $addingTotal) { BudgetEditView(budget: nil, isTotalNew: true, month: session.month) }
+            .sheet(isPresented: $addingCategory) { BudgetEditView(budget: nil, month: session.month) }
     }
 }
 
 struct BudgetProgressCard: View {
-    let title: String; let icon: String; let spent: Double; let limit: Double
+    let title: String
+    let spent: Double
+    let limit: Double
     var compact = false
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 13) {
             AdaptiveRow {
-                Text(compact ? "预算 \(limit.asCurrency)" : title)
+                Text(compact ? "\(title) \(limit.asCurrency)" : title)
                     .font(compact ? .footnote : .headline)
-                    .foregroundStyle(compact ? .secondary : .primary)
+                    .foregroundStyle(compact ? PaperTheme.muted : PaperTheme.ink)
                 AdaptiveSpacer()
                 Text(spent > limit ? "超支 \((spent - limit).asCurrency)" : "剩余 \((limit - spent).asCurrency)")
                     .font(compact ? .footnote.weight(.medium) : .subheadline)
+                    .foregroundStyle(spent > limit ? PaperTheme.expense : PaperTheme.ink)
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
             GeometryReader { geometry in
                 let progress = min(max(spent / max(limit, 0.01), 0), 1)
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(PaperTheme.rule).frame(height: 3)
-                    Rectangle().fill(PaperTheme.ink).frame(width: geometry.size.width * progress, height: 3)
+                    Capsule().fill(PaperTheme.soft)
+                    Capsule().fill(spent > limit ? PaperTheme.red : PaperTheme.blue)
+                        .frame(width: geometry.size.width * progress)
                 }
             }
-                .frame(height: 3)
+                .frame(height: compact ? 6 : 8)
             .clipShape(Capsule())
                 .accessibilityLabel("预算使用进度")
                 .accessibilityValue(limit > 0 ? "\(Int(spent / limit * 100))%" : "未设置")
@@ -80,7 +82,6 @@ struct BudgetProgressCard: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, compact ? 0 : 18)
     }
 }
 
@@ -88,7 +89,7 @@ struct BudgetEditView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: AppSession
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
+    private let ledger = LedgerChoice.legacyKey
     @Query private var all: [BudgetModel]
     @Query(sort: \CategoryModel.sortOrder) private var categories: [CategoryModel]
     var budget: BudgetModel?
@@ -103,7 +104,6 @@ struct BudgetEditView: View {
     @State private var error: String?
     private var isTotal: Bool { budget?.isTotal ?? isTotalNew }
     private var fingerprint: String { amountText + "|" + category }
-    private var effective: [BudgetModel] { BudgetRules.effective(all, ledger: ledger, month: month) }
     private var available: [CategoryModel] {
         categories.filter { $0.parent == nil && $0.type == .expense && !$0.isArchived }
     }
@@ -130,7 +130,7 @@ struct BudgetEditView: View {
                     InlineValidation(message: amountText.isEmpty ? nil : validation)
                 }
                 Section {
-                    Text("只应用于 \(month.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))))，其他月份保持原值。")
+                    Text("按明细支出计算。仅适用于 \(month.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))))，其他月份保持原值。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if budget != nil {

@@ -13,6 +13,8 @@ private struct EntryDraft: Codable {
     var periods: Int
     var currency: EntryCurrency?
     var allocation: String?
+    var paymentMode: String?
+    var paymentDate: Date?
 }
 
 private enum EntryStep: Int, CaseIterable {
@@ -36,9 +38,7 @@ struct TransactionEditor: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var session: AppSession
     @Query(sort: \CategoryModel.sortOrder) private var categories: [CategoryModel]
-    @Query private var ledgers: [LedgerModel]
     @Query private var installments: [TxRecord]
-    @AppStorage("selectedLedger") private var currentLedger = LedgerChoice.legacyKey
     @AppStorage("transactionDraft") private var draftRaw = ""
 
     var editing: TxRecord? = nil
@@ -64,6 +64,8 @@ struct TransactionEditor: View {
     @State private var date = Date.now
     @State private var isInstallment = false
     @State private var periods = 3
+    @State private var paymentMode: PaymentMode = .prepaid
+    @State private var paidAt: Date?
     @State private var allocation: AllocationUnit = .month
     @State private var currency: EntryCurrency = .CNY
     @StateObject private var fx = FXLookup()
@@ -99,7 +101,8 @@ struct TransactionEditor: View {
                    parent: selectedParent?.name ?? "", child: selectedChild?.name ?? legacyChild,
                    ledger: ledgerKey, note: note, date: date,
                    installment: isInstallment, periods: periods,
-                   currency: currency, allocation: allocation.rawValue)
+                   currency: currency, allocation: allocation.rawValue,
+                   paymentMode: paymentMode.rawValue, paymentDate: paidAt)
     }
     private var fingerprint: String {
         let encoder = JSONEncoder()
@@ -199,6 +202,10 @@ struct TransactionEditor: View {
             .sheet(isPresented: $managingCategories) { CategoryManagerView() }
             .sheet(isPresented: $showingInstallments, onDismiss: {
                 if editing?.isTrashed == true { dismiss() }
+                else if let editing, !dirty {
+                    paidAt = editing.paidAt
+                    baseline = fingerprint
+                }
             }) {
                 if let editing { InstallmentGroupView(record: editing) }
             }
@@ -236,28 +243,27 @@ struct TransactionEditor: View {
     }
 
     private var stepIndicator: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 0) {
-                ForEach(EntryStep.allCases, id: \.self) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "%02d", item.rawValue + 1))
-                            .font(.caption2.monospacedDigit())
-                        if !typeSize.isAccessibilitySize {
-                            Text(item.title).font(.subheadline.weight(item == step ? .semibold : .regular))
-                        }
+        HStack(spacing: 8) {
+            ForEach(EntryStep.allCases, id: \.self) { item in
+                let completed = item.rawValue < step.rawValue
+                let tint = completed ? PaperTheme.income : item == step ? PaperTheme.accent : PaperTheme.muted
+                HStack(spacing: 6) {
+                    Group {
+                        if completed { Image(systemName: "checkmark") }
+                        else { Text("\(item.rawValue + 1)") }
                     }
-                    .foregroundStyle(item == step ? PaperTheme.ink : Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.system(.caption, design: .rounded, weight: .bold))
+                    .frame(minWidth: 24, minHeight: 24)
+                    .background(PaperTheme.tone(tint), in: Circle())
+                    if !typeSize.isAccessibilitySize {
+                        Text(item.title).font(.subheadline.weight(item == step ? .semibold : .regular))
+                    }
+                }
+                .foregroundStyle(tint)
+                if item != .details {
+                    Capsule().fill(completed ? PaperTheme.green : PaperTheme.rule).frame(height: 2)
                 }
             }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(PaperTheme.rule).frame(height: 1)
-                    Rectangle().fill(PaperTheme.ink)
-                        .frame(width: geometry.size.width * CGFloat(step.rawValue + 1) / CGFloat(EntryStep.allCases.count), height: 1.5)
-                }
-            }
-            .frame(height: 2)
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
@@ -321,27 +327,26 @@ struct TransactionEditor: View {
                 .pickerStyle(.segmented)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("金额").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("金额").font(.caption.weight(.semibold)).foregroundStyle(PaperTheme.muted)
                         Spacer()
                         CurrencyPicker(currency: $currency)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text((currency == .CNY ? "¥" : currency.rawValue + " ") + (amountText.isEmpty ? "0" : amountText))
-                            .font(.system(size: 50, weight: .regular, design: .serif)).monospacedDigit().fixedSize()
+                            .font(.system(size: 48, weight: .semibold, design: .rounded)).monospacedDigit().fixedSize()
+                            .foregroundStyle(type == .expense ? PaperTheme.ink : PaperTheme.income)
                             .minimumScaleFactor(0.62)
                     }
                     if amountText.contains(where: { "+-×÷".contains($0) }), let value = amountValue {
-                        Text("计算结果 \(currency.display(value))").font(.footnote).foregroundStyle(.secondary)
+                        Text("计算结果 \(currency.display(value))").font(.footnote).foregroundStyle(PaperTheme.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 22)
-                .overlay(alignment: .top) { Rectangle().fill(PaperTheme.ink).frame(height: 1.2) }
-                .overlay(alignment: .bottom) { Rectangle().fill(PaperTheme.rule).frame(height: 0.7) }
+                .ledgerPanel()
                 InlineValidation(message: amountText.isEmpty ? nil : amountValidation)
                 if restoredDraft {
                     Text("已恢复上次未完成的记账")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(PaperTheme.muted)
                 }
             }
             .padding(20)
@@ -353,7 +358,6 @@ struct TransactionEditor: View {
                          canContinue: amountValidation == nil, scrollsKeys: scrollsKeys) {
             if amountValidation == nil { move(to: .category, forward: true) }
         }
-        .overlay(alignment: .top) { Divider() }
     }
 
     private var categoryStep: some View {
@@ -361,7 +365,7 @@ struct TransactionEditor: View {
             VStack(alignment: .leading, spacing: 18) {
                 stepSummary(title: type.rawValue, value: currency == .CNY ? (amountValue ?? 0).asCurrency : currency.display(amountValue ?? 0))
                 Text(choosingChild ? (selectedParent?.name ?? "") + " · 子分类" : "一级分类")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(PaperTheme.muted)
                 if choosingChild {
                     childCategoryChoices
                 } else {
@@ -414,13 +418,11 @@ struct TransactionEditor: View {
                         CategoryGlyph(name: parent.name, icon: parent.icon, size: 44)
                         Text(parent.name).font(.subheadline.weight(.medium)).lineLimit(2)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 92)
-                    .padding(8)
-                    .background(selected ? PaperTheme.soft.opacity(0.72) : Color.clear)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(selected ? PaperTheme.ink : PaperTheme.rule)
-                            .frame(height: selected ? 1.5 : 0.6)
-                    }
+                    .frame(maxWidth: .infinity, minHeight: 96)
+                    .padding(.horizontal, 5)
+                    .background(PaperTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(selected ? PaperTheme.accent : Color.clear, lineWidth: 2) }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -460,7 +462,7 @@ struct TransactionEditor: View {
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 60)
                 .padding(.horizontal, 12)
-                .background(PaperTheme.soft.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
+                .background(PaperTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -478,39 +480,28 @@ struct TransactionEditor: View {
                         FXQuoteRow(quote: quote, amount: amountValue, fixedAmount: baseAmount,
                                    failed: fx.failed, retry: fx.retry)
                     }
-                    Text(type.rawValue).font(.caption).foregroundStyle(.secondary)
+                    Text(type.rawValue).font(.caption.weight(.medium))
+                        .foregroundStyle(type == .expense ? PaperTheme.expense : PaperTheme.income)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 8)
+                .ledgerPanel()
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Picker("账本", selection: $ledgerKey) {
-                        ForEach(LedgerChoice.choices(ledgers)) { Text($0.name).tag($0.id) }
-                    }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("entryLedgerPicker")
+                    BusinessSelection(key: $ledgerKey, source: editing?.ledgerKey, identifier: "entryBusiness")
+                        .frame(minHeight: 44)
                     DatePicker("日期", selection: $date, displayedComponents: [.date])
                         .datePickerStyle(.compact).frame(minHeight: 44)
                     if date > .now {
-                        Text("未来日期会标记为计划，并计入所选月份的汇总与预算。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        Text("未来日期先列为计划。")
+                            .font(.footnote).foregroundStyle(PaperTheme.muted)
                     }
                     TextField("备注（可不填）", text: $note, axis: .vertical)
                         .focused($noteFocused).frame(minHeight: 44)
-                    if editing == nil {
+                    if let editing {
+                        if editing.isInstallment { editingPayment(editing) }
+                    } else {
                         Toggle("分期", isOn: $isInstallment).frame(minHeight: 44)
-                        if isInstallment {
-                            Picker("平摊方式", selection: $allocation) {
-                                ForEach(AllocationUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }.pickerStyle(.segmented)
-                            Stepper("\(periods) 个月", value: $periods, in: 2...60).frame(minHeight: 44)
-                            if let total = baseAmount, allocationCount > 0 {
-                                let average = total / Double(allocationCount)
-                                let duration = allocation == .day ? "\(allocationCount) 天" : "\(periods) 个月"
-                                Text("\(duration) · \(allocation.averageLabel) \(average.asCurrency)")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
+                        if isInstallment { paymentChoices }
                     }
                 }
                 .padding(.vertical, 6)
@@ -525,6 +516,66 @@ struct TransactionEditor: View {
                        canContinue: finalValidation == nil,
                        identifier: "saveTransaction",
                        action: save)
+        }
+    }
+
+    private var paymentChoices: some View {
+        Group {
+            Picker("付款方式", selection: $paymentMode) {
+                Text(type == .expense ? "已付款平摊" : "已收款平摊").tag(PaymentMode.prepaid)
+                Text(type == .expense ? "分期付款" : "分期收款").tag(PaymentMode.installment)
+            }.pickerStyle(.segmented)
+            Picker("平摊方式", selection: $allocation) {
+                ForEach(AllocationUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Stepper("\(periods) 个月", value: $periods, in: 2...60).frame(minHeight: 44)
+            if let total = baseAmount, allocationCount > 0 {
+                let average = total / Double(allocationCount)
+                let unit = allocation == .day ? "天" : "个月"
+                let label = paymentMode == .installment ? "每期约" : allocation.averageLabel
+                Text("\(allocationCount) \(unit) · \(label) \(average.asCurrency)")
+                    .font(.footnote).foregroundStyle(PaperTheme.muted)
+            }
+            if paymentMode == .installment {
+                Toggle(type == .expense ? "首期已付款" : "首期已到账", isOn: Binding(
+                    get: { paidAt != nil && date <= .now },
+                    set: { paidAt = $0 ? date : nil }
+                ))
+                .disabled(date > .now)
+                .accessibilityIdentifier("entryFirstPaid")
+                Text(type == .expense ? "每期确认实付后计入现金支出。" : "每期确认到账后计入现金收入。")
+                    .font(.footnote).foregroundStyle(PaperTheme.muted)
+            }
+        }
+    }
+
+    @ViewBuilder private func editingPayment(_ entry: TxRecord) -> some View {
+        switch entry.paymentMode {
+        case .installment:
+            Toggle(type == .expense ? "本期已付款" : "本期已到账", isOn: Binding(
+                get: { paidAt != nil },
+                set: { paidAt = $0 ? .now : nil }
+            ))
+            .accessibilityIdentifier("entryConfirmedPaid")
+            if paidAt != nil {
+                DatePicker(type == .expense ? "实付日期" : "到账日期",
+                           selection: Binding(get: { paidAt ?? .now }, set: { paidAt = $0 }),
+                           in: ...Date.now, displayedComponents: .date)
+            }
+        case .legacy:
+            if entry.installmentGroupID != nil {
+                Button("付款方式待核对 · 查看整组分期") { showingInstallments = true }
+                    .frame(minHeight: 44)
+            } else {
+                Text("旧分期缺少整组信息，付款方式待核对，暂不计入现金流。")
+                    .font(.footnote).foregroundStyle(PaperTheme.muted)
+            }
+        case .prepaid:
+            let first = installments.first { $0.installmentIndex == 1 }
+            if let total = first?.prepaidTotal {
+                Text((type == .expense ? "已付款平摊" : "已收款平摊") + " · 合计 " + total.asCurrency)
+                    .font(.footnote).foregroundStyle(PaperTheme.muted)
+            }
         }
     }
 
@@ -556,9 +607,10 @@ struct TransactionEditor: View {
 
     private func stepSummary(title: String, value: String) -> some View {
         HStack {
-            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Text(title).font(.subheadline.weight(.medium))
+                .foregroundStyle(type == .expense ? PaperTheme.expense : PaperTheme.income)
             Spacer()
-            Text(value).font(.system(.title3, design: .serif)).monospacedDigit()
+            Text(value).font(.system(.title3, design: .rounded, weight: .semibold)).monospacedDigit()
         }
         .padding(.vertical, 14)
         .overlay(alignment: .bottom) { Rectangle().fill(PaperTheme.rule).frame(height: 0.7) }
@@ -670,8 +722,9 @@ struct TransactionEditor: View {
             if selectedChild == nil { legacyChild = record.subcategoryName }
             childChoiceMade = true
             ledgerKey = record.ledgerKey
+            paidAt = record.paidAt
         } else {
-            ledgerKey = currentLedger
+            ledgerKey = LedgerChoice.legacyKey
             date = initialDate ?? .now
             if let data = draftRaw.data(using: .utf8), let saved = try? JSONDecoder().decode(EntryDraft.self, from: data) {
                 type = TransactionType(rawValue: saved.type) ?? .expense
@@ -687,6 +740,8 @@ struct TransactionEditor: View {
                 periods = min(max(saved.periods, 2), 60)
                 currency = saved.currency ?? .CNY
                 allocation = saved.allocation.flatMap(AllocationUnit.init(rawValue:)) ?? .month
+                paymentMode = saved.paymentMode == PaymentMode.installment.rawValue ? .installment : .prepaid
+                paidAt = saved.paymentDate
                 restoredDraft = true
             }
         }
@@ -700,9 +755,25 @@ struct TransactionEditor: View {
         let parentName = selectedParent?.name ?? editing?.categoryName ?? ""
         let icon = selectedParent?.icon ?? editing?.categoryIcon ?? ""
         let child = selectedChild?.name ?? legacyChild
-        var savedRecord: TxRecord?
 
+        let timestamp = Date.now
         if let record = editing {
+            let delta = total - record.amount
+            if record.paymentMode == .prepaid,
+               let first = installments.first(where: { $0.installmentIndex == 1 }),
+               let paid = first.prepaidTotal, delta != 0 || (first === record && date != record.date) {
+                let revised = EntryCurrency.CNY.rounded(paid + delta)
+                guard revised > 0 && revised < 1_000_000_000 else {
+                    saveError = "整组金额需大于 0 且小于 10 亿元。"
+                    return
+                }
+                first.setPayment(.prepaid, paid: first === record ? date : first.prepaidDate, total: revised)
+                first.markForReview(at: timestamp)
+            }
+            if record.paymentMode == .installment {
+                record.setPayment(.installment, paid: paidAt)
+            }
+            if dirty { record.markForReview(at: timestamp) }
             record.amount = total
             if record.foreignAmount != foreign { record.foreignAmount = foreign }
             record.type = type
@@ -711,15 +782,13 @@ struct TransactionEditor: View {
             record.subcategoryName = child
             record.note = note
             record.date = date
-            record.ledgerKey = ledgerKey
-            savedRecord = record
+            if record.ledgerKey != ledgerKey { record.ledgerKey = ledgerKey }
         } else {
             let unit = isInstallment ? allocation : .month
             let count = isInstallment ? allocationCount : 1
             let group: UUID? = isInstallment ? UUID() : nil
-            let amounts = isInstallment && unit == .month
-                ? InstallmentPlan.amounts(total: total, periods: periods)
-                : (0..<count).map { AllocationUnit.share(total: total, count: count, index: $0) }
+            let amounts = InstallmentPlan.shares(total: total, count: count)
+            guard !amounts.isEmpty else { saveError = "请检查金额和期数。"; return }
             for (index, amount) in amounts.enumerated() {
                 let record = TxRecord(amount: amount, type: type,
                                       categoryName: parentName, categoryIcon: icon,
@@ -729,29 +798,58 @@ struct TransactionEditor: View {
                                       installmentCount: count)
                 record.ledgerKey = ledgerKey
                 record.allocation = unit
+                if isInstallment {
+                    let firstPaid = paidAt != nil && date <= timestamp && index == 0
+                    record.setPayment(paymentMode, paid: paymentMode == .prepaid || firstPaid ? date : nil,
+                                      total: total)
+                }
+                if index == 0 { record.markForReview(at: timestamp, newEntry: true) }
                 record.foreignAmount = foreign.map {
                     ForeignAmount(original: AllocationUnit.share(total: $0.original, count: count, index: index,
                                                                   scale: currency.scale),
                                   quote: $0.quote)
                 }
                 context.insert(record)
-                if index == 0 { savedRecord = record }
             }
         }
 
         do {
             try context.save()
-            currentLedger = ledgerKey
-            session.month = date
+            session.month = editing?.paidAt ?? date
             session.selection = 0
-            session.selectedRecord = savedRecord?.persistentModelID
+            session.transactionSaveRevision += 1
             if editing == nil { draftRaw = "" }
-            session.saved(isInstallment ? "已保存 \(allocation.rawValue)平摊 · 合计 \(total.asCurrency)" : "已保存 · \(total.asCurrency)")
+            let mode = paymentMode == .prepaid ? allocation.rawValue + "平摊" : (type == .expense ? "分期付款" : "分期收款")
+            session.saved(isInstallment ? "已保存 \(mode) · 合计 \(total.asCurrency)" : "已保存 · \(total.asCurrency)")
             dismiss()
         } catch {
             context.rollback()
             saveError = "输入已保留，请稍后重试。"
             session.failed("这笔账尚未保存")
+        }
+    }
+}
+
+/// A custom legacy account must remain intact until the user explicitly reclassifies it.
+struct BusinessSelection: View {
+    @Binding var key: String
+    let source: String?
+    let identifier: String
+
+    var body: some View {
+        if let source, source != LedgerChoice.legacyKey && source != "work" {
+            Picker("归属", selection: $key) {
+                Text("保留原归属").tag(source)
+                Text("生活").tag(LedgerChoice.legacyKey)
+                Text("个人事业").tag("work")
+            }
+        } else {
+            Toggle("个人事业", isOn: Binding(
+                get: { key == "work" },
+                set: { key = $0 ? "work" : LedgerChoice.legacyKey }
+            ))
+            .accessibilityIdentifier(identifier)
+            .accessibilityHint("主业和日常生活之外的事业")
         }
     }
 }

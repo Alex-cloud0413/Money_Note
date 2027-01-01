@@ -41,22 +41,46 @@ struct CategoryTotal: Identifiable {
     let share: Double
 }
 
+extension TxRecord {
+    var isAllocationExpense: Bool { type == .expense && (isInstallment || isSubscription) }
+}
+
+/// Presentation only. The caller supplies one day, in display order.
+struct DailyLedgerRows {
+    private(set) var regular: [TxRecord] = []
+    private(set) var allocations: [TxRecord] = []
+    private(set) var allocationTotal = 0.0
+
+    init(_ records: [TxRecord]) {
+        for record in records where record.isActiveTransaction {
+            if record.isAllocationExpense {
+                allocations.append(record)
+                allocationTotal += record.amount
+            } else {
+                regular.append(record)
+            }
+        }
+    }
+}
+
 enum LedgerAnalytics {
-    static func records(_ records: [TxRecord], ledger: String, month: Date,
+    static func records(_ records: [TxRecord], ledger: String? = nil, month: Date,
                         type: TransactionType? = nil, parent: String? = nil) -> [TxRecord] {
         records.filter {
-            !$0.isTrashed && $0.ledgerKey == ledger &&
+            $0.isActiveTransaction && (ledger == nil || $0.ledgerKey == ledger) &&
             Calendar.current.isDate($0.date, equalTo: month, toGranularity: .month) &&
             (type == nil || $0.type == type) && (parent == nil || $0.categoryName == parent)
         }
     }
 
-    static func categories(_ records: [TxRecord], children: Bool = false) -> [CategoryTotal] {
-        let total = records.reduce(0) { $0 + $1.amount }
+    static func categories(_ records: [TxRecord], children: Bool = false,
+                           value: (TxRecord) -> Double = { $0.amount }) -> [CategoryTotal] {
+        let records = records.filter(\.isActiveTransaction)
+        let total = records.reduce(0) { $0 + value($1) }
         return Dictionary(grouping: records) {
             children ? ($0.subcategoryName.isEmpty ? "未分子类" : $0.subcategoryName) : $0.categoryName
         }.map { name, values in
-            let amount = values.reduce(0) { $0 + $1.amount }
+            let amount = values.reduce(0) { $0 + value($1) }
             return CategoryTotal(name: name, amount: amount, share: total > 0 ? amount / total : 0)
         }.sorted { $0.amount == $1.amount ? $0.name < $1.name : $0.amount > $1.amount }
     }

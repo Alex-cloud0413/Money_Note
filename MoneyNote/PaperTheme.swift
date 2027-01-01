@@ -10,16 +10,51 @@ enum PaperTheme {
                            blue: CGFloat(hex & 255) / 255, alpha: 1)
         })
     }
-    static let paper = adaptive(0xFFFFFF, 0x202020)
-    static let surface = adaptive(0xFFFFFF, 0x292929)
-    static let ink = adaptive(0x000000, 0xEEEEEE)
-    static let accent = adaptive(0x000000, 0xFFFFFF)
-    static let onAccent = adaptive(0xFCFAF4, 0x000000)
-    static let rule = adaptive(0xD8D8D8, 0x4A4A4A)
-    static let soft = adaptive(0xF1F1F1, 0x353535)
-    static let warning = adaptive(0x555555, 0xBBBBBB)
-    static let chart: [Color] = [0x000000, 0x414141, 0x777777, 0x999999, 0xB8B8B8, 0xD0D0D0].map {
-        adaptive(UInt32($0), UInt32(0xFFFFFF - $0))
+    static let paper = adaptive(0xF4F7FC, 0x10141D)
+    static let surface = adaptive(0xFFFFFF, 0x1C2330)
+    static let ink = adaptive(0x16223A, 0xF1F5FF)
+    static let muted = adaptive(0x58657D, 0xB2BED1)
+    static let rule = adaptive(0xDFE6F0, 0x353F50)
+    static let soft = adaptive(0xEAF0FA, 0x283449)
+
+    // Original hues for marks and charts, contrast-adjusted tones for small type.
+    static let blue = adaptive(0x4285F4, 0x74A8FF)
+    static let red = adaptive(0xEA4335, 0xFF8178)
+    static let green = adaptive(0x34A853, 0x61D389)
+    static let yellow = adaptive(0xFBBC05, 0xFFD451)
+    static let accent = adaptive(0x185CD5, 0x94BFFF)
+    static let onAccent = adaptive(0xFFFFFF, 0x092554)
+    static let expense = adaptive(0xBF3329, 0xFF958B)
+    static let income = adaptive(0x12723D, 0x69DD97)
+    static let amber = adaptive(0x8C5700, 0xFFD265)
+    static let warning = expense
+    static let indigo = adaptive(0x275AA8, 0xB4D6FF)
+    static let teal = adaptive(0x14765B, 0x9CEED6)
+    static let orange = adaptive(0xED8921, 0xFFAF65)
+    static let rose = adaptive(0xB23952, 0xFFB4C1)
+    static let chart = [blue, green, yellow, red, indigo, teal, orange, rose]
+
+    static func tone(_ color: Color) -> Color { color.opacity(0.13) }
+
+    static func categoryTint(_ name: String) -> Color {
+        switch name {
+        case "餐饮", "吃饭", "饮食", "咖啡": yellow
+        case "宠物", "日用", "娱乐": orange
+        case "购物", "医疗", "健康": red
+        case "人情", "红包", "礼物": rose
+        case "工资", "收入", "理财", "奖金", "教育", "学习", "现金": green
+        case "兼职", "副业", "退款", "报销", "交通": teal
+        case "通讯", "通讯软件", "旅行", "旅游": indigo
+        default: blue
+        }
+    }
+
+    static func readableTint(_ tint: Color) -> Color {
+        if tint == yellow || tint == orange { return amber }
+        if tint == red { return expense }
+        if tint == green { return income }
+        if tint == blue { return accent }
+        return tint
     }
 
     static func glyphSymbol(icon: String, name: String) -> String? {
@@ -40,14 +75,17 @@ enum PaperTheme {
         case "交通": return "tram"
         case "购物": return "bag"
         case "居家", "住房", "生活", "居住": return "house"
-        case "通讯": return "phone"
+        case "通讯", "通讯软件": return "phone"
+        case "日用": return "basket"
+        case "兼职", "副业": return "laptopcomputer"
+        case "报销": return "receipt"
         case "娱乐": return "headphones"
         case "医疗", "健康": return "cross.case"
         case "教育", "学习": return "book"
         case "旅行", "旅游": return "airplane"
         case "人情", "红包", "礼物": return "gift"
         case "宠物": return "pawprint"
-        case "工资", "奖金", "兼职", "事业": return "briefcase"
+        case "工资", "奖金", "事业": return "briefcase"
         case "理财": return "chart.line.uptrend.xyaxis"
         case "退款": return "arrow.uturn.backward"
         case "现金": return "banknote"
@@ -73,7 +111,7 @@ struct PaperBackground: View {
                         .saturation(colorScheme == .dark ? 1 : 0)
                         .contrast(colorScheme == .dark ? 1 : 1.12)
                         .blendMode(colorScheme == .dark ? .softLight : .multiply)
-                        .opacity((colorScheme == .dark ? 0.10 : 0.46) * textureStrength)
+                        .opacity((colorScheme == .dark ? 0.045 : 0.09) * textureStrength)
                 }
             }
         }
@@ -87,20 +125,31 @@ struct CategoryGlyph: View {
     let name: String
     var icon: String = ""
     var size: CGFloat = 42
+    var tint: Color? = nil
     var body: some View {
+        let color = tint ?? PaperTheme.categoryTint(name)
         Group {
             if let symbol = PaperTheme.glyphSymbol(icon: icon, name: name) {
                 Image(systemName: symbol)
             } else { Text(icon) }
         }
-        .font(.system(size: size * 0.43, weight: .light))
-        .foregroundStyle(PaperTheme.ink)
+        .font(.system(size: size * 0.44, weight: .medium))
+        .foregroundStyle(PaperTheme.readableTint(color))
         .frame(width: size, height: size)
+        .background(PaperTheme.tone(color), in: Circle())
         .accessibilityHidden(true)
     }
 }
 
 extension View {
+    func ledgerPanel() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return self.padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PaperTheme.surface, in: shape)
+            .overlay { shape.strokeBorder(PaperTheme.rule.opacity(0.65), lineWidth: 0.65).allowsHitTesting(false) }
+    }
+
     func paperScreen(textureStrength: Double = 1) -> some View {
         self.scrollContentBackground(.hidden)
             .background { PaperBackground(textureStrength: textureStrength) }
@@ -115,7 +164,8 @@ struct MonthPicker: View {
     var body: some View {
         HStack(spacing: 4) {
             Button { change(-1) } label: {
-                Image(systemName: "chevron.left").font(.subheadline)
+                Image(systemName: "chevron.left").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PaperTheme.accent)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
                 .accessibilityLabel("上个月")
@@ -124,7 +174,8 @@ struct MonthPicker: View {
                 .font(.headline).monospacedDigit()
             Spacer()
             Button { change(1) } label: {
-                Image(systemName: "chevron.right").font(.subheadline)
+                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PaperTheme.accent)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
                 .accessibilityLabel("下个月")

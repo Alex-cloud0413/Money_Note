@@ -81,16 +81,13 @@ private struct NavigationTabs: View {
         VStack(spacing: 0) {
             TabView(selection: $selection.value) {
                 StableTabPage(page: .details).equatable()
-                    .tabItem { Label("明细", systemImage: "text.alignleft") }.tag(0)
-                    .toolbar(.hidden, for: .tabBar)
-                StableTabPage(page: .ledgers).equatable()
-                    .tabItem { Label("账本", systemImage: "books.vertical") }.tag(1)
+                    .tabItem { Label("明细", systemImage: "list.bullet.rectangle") }.tag(0)
                     .toolbar(.hidden, for: .tabBar)
                 StableTabPage(page: .statistics).equatable()
-                    .tabItem { Label("统计", systemImage: "chart.bar.xaxis") }.tag(2)
+                    .tabItem { Label("统计", systemImage: "chart.bar.fill") }.tag(1)
                     .toolbar(.hidden, for: .tabBar)
-                StableTabPage(page: .budgets).equatable()
-                    .tabItem { Label("预算", systemImage: "circle.dashed") }.tag(3)
+                StableTabPage(page: .review).equatable()
+                    .tabItem { Label("复盘", systemImage: "sparkles") }.tag(2)
                     .toolbar(.hidden, for: .tabBar)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -105,15 +102,14 @@ private struct NavigationTabs: View {
 // query-owning roots below a stable boundary; their own model, environment and
 // settings observations continue to invalidate them independently.
 private struct StableTabPage: View, Equatable {
-    enum Page: Equatable { case details, ledgers, statistics, budgets }
+    enum Page: Equatable { case details, statistics, review }
     let page: Page
 
     @ViewBuilder var body: some View {
         switch page {
         case .details: ContentView()
-        case .ledgers: LedgersView()
         case .statistics: StatsView()
-        case .budgets: BudgetView()
+        case .review: ReviewView()
         }
     }
 }

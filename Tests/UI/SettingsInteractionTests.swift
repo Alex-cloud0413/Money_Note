@@ -92,6 +92,24 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["准备筛选账单 CSV"].exists)
     }
 
+    func testReviewDisclosureAndUnifiedExport() {
+        let privacy = scrollTo(app.buttons.matching(identifier: "复盘与隐私"))
+        privacy.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "当前设备的钥匙串"))
+            .firstMatch.waitForExistence(timeout: 4))
+        privacy.tap()
+        let ownership = scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "归属")))
+        XCTAssertTrue(ownership.label.contains("全部") || (ownership.value as? String)?.contains("全部") == true)
+        ownership.tap()
+        XCTAssertTrue(app.buttons["个人事业"].waitForExistence(timeout: 4))
+        app.buttons["生活"].tap()
+        scrollTo(app.buttons.matching(identifier: "准备筛选账单 CSV")).tap()
+        XCTAssertTrue(app.buttons["分享已准备的账单"].waitForExistence(timeout: 5))
+        ownership.tap()
+        app.buttons["个人事业"].tap()
+        XCTAssertFalse(app.buttons["分享已准备的账单"].exists)
+    }
+
     func testAppearanceChangesWhileSettingsStaysOpen() throws {
         chooseAppearance("浅色")
         // Establish a known light baseline, including on the unfixed version.

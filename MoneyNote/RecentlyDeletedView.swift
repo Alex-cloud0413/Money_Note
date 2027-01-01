@@ -7,11 +7,11 @@ struct RecentlyDeletedView: View {
     @EnvironmentObject private var session: AppSession
     @Query(sort: \TxRecord.date, order: .reverse) private var records: [TxRecord]
     @State private var error: String?
-    private var trash: [TxRecord] { records.filter(\.isTrashed) }
+    private var trash: [TxRecord] { records.filter { $0.isTrashed && !$0.isReviewMetadata } }
     var body: some View {
         NavigationStack {
             PaperList {
-                Section { Text("这里的账目不计入统计或预算。恢复后会回到原日期、分类和账本；App 不会自动清空这些记录。")
+                Section { Text("这里的账目不计入统计或预算，也不会自动清空。恢复时保留原日期、分类和归属。")
                     .font(.footnote).foregroundStyle(.secondary) }
                 if trash.isEmpty { ContentUnavailableView("没有已删除账目", systemImage: "trash") }
                 ForEach(trash) { record in

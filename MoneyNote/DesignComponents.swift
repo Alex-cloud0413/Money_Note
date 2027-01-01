@@ -1,5 +1,16 @@
 import SwiftUI
 
+struct LedgerLabelStyle: LabelStyle {
+    let color: Color
+    @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 21
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 7) {
+            configuration.icon.foregroundStyle(color).frame(width: symbolWidth).accessibilityHidden(true)
+            configuration.title.foregroundStyle(PaperTheme.ink)
+        }
+    }
+}
+
 struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -7,9 +18,9 @@ struct PrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(PaperTheme.onAccent)
             .padding(.horizontal, 20).padding(.vertical, 14)
             .frame(minHeight: 48)
-            .background(PaperTheme.accent.opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.45),
-                        in: RoundedRectangle(cornerRadius: 4))
-            .contentShape(RoundedRectangle(cornerRadius: 4))
+            .background(PaperTheme.accent.opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.45),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
@@ -30,13 +41,10 @@ struct AdaptiveRow<Content: View>: View {
 struct LedgerMonthHeader: View {
     @Binding var month: Date
     var body: some View {
-        AdaptiveRow {
-            LedgerPicker()
-            AdaptiveSpacer()
-            MonthPicker(month: $month).frame(maxWidth: 350)
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
+        MonthPicker(month: $month)
+            .readableWidth(350)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
     }
 }
 
@@ -45,7 +53,7 @@ struct InlineValidation: View {
     var body: some View {
         if let message {
             Label(message, systemImage: "exclamationmark.circle")
-                .font(.footnote).foregroundStyle(PaperTheme.ink)
+                .font(.footnote).foregroundStyle(PaperTheme.warning)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
         }

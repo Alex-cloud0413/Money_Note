@@ -47,12 +47,12 @@ private enum ExportTypeFilter: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @Query private var ledgers: [LedgerModel]
+    @Query private var subscriptions: [SubscriptionModel]
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: AppSession
     @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.system.rawValue
-    @AppStorage("selectedLedger") private var currentLedger = LedgerChoice.legacyKey
     @Query(sort: \TxRecord.date, order: .reverse) private var all: [TxRecord]
-    private var transactions: [TxRecord] { all.filter { !$0.isTrashed } }
+    private var transactions: [TxRecord] { all.filter(\.isActiveTransaction) }
     private var ledgerChoices: [LedgerChoice] { LedgerChoice.choices(ledgers) }
     private var exportRange: Range<Date>? {
         CSVExport.days(from: exportStart, through: exportEnd)
@@ -63,7 +63,7 @@ struct SettingsView: View {
     @State private var exporting = false
     @State private var exportStart = Date.now
     @State private var exportEnd = Date.now
-    @State private var exportLedger = LedgerChoice.legacyKey
+    @State private var exportLedger: String?
     @State private var exportType = ExportTypeFilter.all
     @State private var initializedExport = false
     @State private var showCategories = false
@@ -74,10 +74,16 @@ struct SettingsView: View {
         NavigationStack {
             PaperForm {
                 Section("管理") {
-                    Button { showCategories = true } label: { Label("分类管理", systemImage: "square.grid.2x2") }
-                    Button { showSubscriptions = true } label: { Label("订阅管理", systemImage: "arrow.triangle.2.circlepath") }
-                    Button { showPinned = true } label: { Label("关注分类", systemImage: "pin") }
-                    Button { showTrash = true } label: { Label("最近删除", systemImage: "trash") }
+                    NavigationLink {
+                        BudgetView()
+                    } label: {
+                        Label("预算", systemImage: "chart.pie.fill").labelStyle(LedgerLabelStyle(color: PaperTheme.accent))
+                    }
+                    .accessibilityIdentifier("settingsBudget")
+                    Button { showCategories = true } label: { Label("分类管理", systemImage: "square.grid.2x2.fill").labelStyle(LedgerLabelStyle(color: PaperTheme.income)) }
+                    Button { showSubscriptions = true } label: { Label("订阅管理", systemImage: "arrow.triangle.2.circlepath").labelStyle(LedgerLabelStyle(color: PaperTheme.accent)) }
+                    Button { showPinned = true } label: { Label("关注分类", systemImage: "star.fill").labelStyle(LedgerLabelStyle(color: PaperTheme.yellow)) }
+                    Button { showTrash = true } label: { Label("最近删除", systemImage: "trash").labelStyle(LedgerLabelStyle(color: PaperTheme.expense)) }
                 }
                 Section("外观") {
                     Picker("外观模式", selection: $appearanceRaw) {
@@ -85,6 +91,11 @@ struct SettingsView: View {
                     }
                 }
                 Section("数据状态") {
+                    DisclosureGroup("复盘与隐私") {
+                        Text("API Key 仅保存在当前设备的钥匙串。财务资料、原则、分析结果、反馈及报告通过个人 iCloud 在设备间同步。")
+                        Text("复盘默认关闭。开启后，设备会直接向所选模型服务商发送本笔账目、相关历史明细与备注、收支汇总、原则、偏好和相关财务资料。使用自定义接口时，接收方是填写的服务地址。每次调用可能产生费用。")
+                        Text("在「复盘」中关闭分析后停止新请求。已发送的数据由所选服务商按其政策处理。")
+                    }
                     Label(session.cloudStatus, systemImage: "icloud")
                     if let success = session.lastCloudSuccess {
                         LabeledContent("最近同步完成", value: success.formatted(date: .abbreviated, time: .shortened))
@@ -92,8 +103,8 @@ struct SettingsView: View {
                     if let saved = session.lastSaved {
                         LabeledContent("本次最近保存", value: saved.formatted(date: .omitted, time: .standard))
                     }
-                    Text("账目先保存在本机。iCloud 由系统自动同步，离线时可继续记账；这里仅报告系统实际返回的同步结果。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("账目先保存在本机，离线时可继续记账。这里显示账目的 iCloud 同步状态。")
+                        .font(.footnote).foregroundStyle(PaperTheme.muted)
                 }
                 Section {
                     DatePicker("起始日期", selection: $exportStart, displayedComponents: .date)
@@ -102,11 +113,14 @@ struct SettingsView: View {
                     DatePicker("结束日期", selection: $exportEnd, displayedComponents: .date)
                         .datePickerStyle(.compact)
                         .accessibilityIdentifier("exportEndDate")
-                    Picker("账本", selection: $exportLedger) {
-                        ForEach(ledgerChoices) { Text($0.name).tag($0.id) }
+                    Picker("归属", selection: $exportLedger) {
+                        ForEach(LedgerScope.allCases, id: \.self) { Text($0.rawValue).tag($0.key) }
+                        ForEach(ledgerChoices.filter { $0.id != "life" && $0.id != "work" }) {
+                            Text($0.name).tag(Optional($0.id))
+                        }
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("类型").font(.caption).foregroundStyle(.secondary)
+                        Text("类型").font(.caption).foregroundStyle(PaperTheme.muted)
                         Picker("类型", selection: $exportType) {
                             ForEach(ExportTypeFilter.allCases) { Text($0.rawValue).tag($0) }
                         }
@@ -117,11 +131,11 @@ struct SettingsView: View {
                         .disabled(exporting || exportRange == nil)
                     if let url = csvURL {
                         ShareLink(item: url) { Label("分享已准备的账单", systemImage: "square.and.arrow.up") }
-                        if let exportDate { Text("生成于 \(exportDate.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
+                        if let exportDate { Text("生成于 \(exportDate.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(PaperTheme.muted) }
                     }
                     InlineValidation(message: exportRange == nil ? "结束日期不能早于起始日期。" : exportError)
                 } header: { Text("导出") } footer: {
-                    Text("起始和结束日期均计入。可按账本和收支类型筛选有效账目。")
+                    Text("按账目日期筛选，包含首尾两天。分摊成本和实际收付分列显示。分享前请核对范围，文件包含备注和金额。")
                 }
                 Section("关于") {
                     LabeledContent("名称", value: "轻账记")
@@ -141,7 +155,6 @@ struct SettingsView: View {
                         exportStart = month.start
                         exportEnd = calendar.date(byAdding: .day, value: -1, to: month.end) ?? session.month
                     }
-                    exportLedger = currentLedger
                     initializedExport = true
                 }
                 .onChange(of: exportStart) { _, _ in invalidateExport() }
@@ -163,8 +176,8 @@ struct SettingsView: View {
         exportDate = nil
 
         do {
-            let filtered = all.filter {
-                !$0.isTrashed && $0.ledgerKey == exportLedger && exportRange.contains($0.date)
+            let filtered = transactions.filter {
+                (exportLedger == nil || $0.ledgerKey == exportLedger) && exportRange.contains(LedgerSnapshot.recognitionDate($0))
                 && (exportType.transactionType == nil || $0.type == exportType.transactionType)
             }
             guard !filtered.isEmpty else {
@@ -177,27 +190,34 @@ struct SettingsView: View {
             df.calendar = Calendar(identifier: .gregorian)
             df.dateFormat = "yyyy-MM-dd HH:mm"
             let choices = ledgerChoices
-            var rows = ["日期,类型,金额,大类,子类,账本,备注,分期,状态,平摊方式,原币,原币金额,人民币汇率,汇率时间"]
+            let snapshot = LedgerSnapshot(records: filtered, subscriptions: subscriptions, now: date)
+            var payments = Dictionary(grouping: snapshot.events, by: \.id)
+            var rows = ["日期,类型,金额,大类,子类,账本,备注,分期,状态,平摊方式,原币,原币金额,人民币汇率,汇率时间,收付方式,实际收付日期,实际收付金额"]
             for record in filtered {
                 let foreign = record.foreignAmount
                 let allocation = record.isInstallment || record.isSubscription ? record.allocation.rawValue : ""
                 let baseFields: [String] = [
-                    df.string(from: record.date), record.type.rawValue, String(format: "%.2f", record.amount),
+                    df.string(from: LedgerSnapshot.recognitionDate(record)), record.type.rawValue, String(format: "%.2f", record.amount),
                     record.categoryName, record.subcategoryName,
                     choices.first { $0.id == record.ledgerKey }?.name ?? record.ledgerKey,
                     record.note, record.isInstallment ? "\(record.installmentIndex)/\(record.installmentCount)" : "",
-                    record.date > date ? "计划" : "已记入", allocation
+                    record.paymentState(at: date), allocation
                 ]
                 let currencyFields = foreign.map {
                     [$0.quote.currency.rawValue, String($0.original), String($0.quote.rate), df.string(from: $0.quote.timestamp)]
                 } ?? ["", "", "", ""]
-                rows.append((baseFields + currencyFields).map(CSVExport.escape).joined(separator: ","))
+                // Keep the original columns. Match actual installment dates with statistics. Cash is reported only on the payment row.
+                let payment = payments[record.reviewID]?.popLast()
+                let method = record.isSubscription ? "订阅" : record.isInstallment ? record.paymentLabel : payment?.method ?? ""
+                let cashFields = [method, payment.map { df.string(from: $0.date) } ?? "",
+                                  payment.map { String(format: "%.2f", abs($0.signed)) } ?? ""]
+                rows.append((baseFields + currencyFields + cashFields).map(CSVExport.escape).joined(separator: ","))
             }
             let csv = "\u{FEFF}" + rows.joined(separator: "\n")
             df.dateFormat = "yyyy-MM-dd"
             let filename = "轻账记-\(df.string(from: exportStart))-至-\(df.string(from: exportEnd))-\(UUID().uuidString.prefix(8)).csv"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-            try Data(csv.utf8).write(to: url, options: .atomic)
+            try Data(csv.utf8).write(to: url, options: [.atomic, .completeFileProtection])
             csvURL = url
             exportDate = date
         } catch {

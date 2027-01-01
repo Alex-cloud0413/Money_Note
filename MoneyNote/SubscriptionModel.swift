@@ -60,8 +60,13 @@ final class SubscriptionModel {
     var foreignAmountRaw: String? = nil
     var foreignFirstAmount: Double? = nil
     var allocation: AllocationUnit {
-        get { allocationRaw.flatMap(AllocationUnit.init(rawValue:)) ?? .month }
-        set { allocationRaw = newValue == .day ? newValue.rawValue : nil }
+        get { AllocationDetails(raw: allocationRaw).unit }
+        set {
+            var details = AllocationDetails(raw: allocationRaw)
+            guard details.unit != newValue else { return }
+            details.unit = newValue
+            allocationRaw = details.encoded
+        }
     }
     var foreignAmount: ForeignAmount? {
         get { ForeignAmount(payload: foreignAmountRaw) }
@@ -122,4 +127,25 @@ final class SubscriptionModel {
 
     /// 是否设置了首期优惠（首期金额与常规价不同）
     var hasFirstPromo: Bool { abs((foreignFirstAmount ?? firstAmount) - (foreignAmount?.original ?? amount)) > 0.001 }
+}
+
+extension SubscriptionModel {
+    /// The owner at renewal is used throughout the full cycle, including its ungenerated shares.
+    func changeOwnership(to key: String, on date: Date = .now, calendar: Calendar = .current) {
+        guard key != ledgerKey else { return }
+        let cutoff = calendar.startOfDay(for: date)
+        var details = AllocationDetails(raw: allocationRaw)
+        var history = details.owners ?? []
+        if history.last?.through != cutoff {
+            history.append(.init(through: cutoff, ledger: ledgerKey))
+        }
+        details.owners = history
+        allocationRaw = details.encoded
+        ledgerKey = key
+    }
+
+    func owner(at renewal: Date, calendar: Calendar = .current) -> String {
+        let day = calendar.startOfDay(for: renewal)
+        return AllocationDetails(raw: allocationRaw).owners?.first { day <= $0.through }?.ledger ?? ledgerKey
+    }
 }

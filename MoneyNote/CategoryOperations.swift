@@ -39,7 +39,7 @@ enum CategoryOperations {
     static func reconcile(in context: ModelContext, refreshingIconFor categoryUID: String? = nil) throws {
         let all = try context.fetch(FetchDescriptor<CategoryModel>())
         let tops = all.filter { $0.parent == nil }
-        let records = try context.fetch(FetchDescriptor<TxRecord>())
+        let records = try context.fetch(FetchDescriptor<TxRecord>()).filter { !$0.isReviewMetadata }
         let subscriptions = try context.fetch(FetchDescriptor<SubscriptionModel>())
         let budgets = try context.fetch(FetchDescriptor<BudgetModel>())
         for parent in tops {

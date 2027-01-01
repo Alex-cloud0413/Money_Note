@@ -59,22 +59,13 @@ struct CalculatorKeypad: View {
     }
 
     private var keyGrid: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(keys.enumerated()), id: \.offset) { rowIndex, row in
-                HStack(spacing: 0) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { keyIndex, key in
-                        keyButton(key)
-                        if keyIndex < row.count - 1 {
-                            Rectangle().fill(PaperTheme.rule.opacity(0.65)).frame(width: 0.5)
-                        }
-                    }
-                }
-                if rowIndex < keys.count - 1 {
-                    Rectangle().fill(PaperTheme.rule.opacity(0.65)).frame(height: 0.5)
+        VStack(spacing: 7) {
+            ForEach(keys, id: \.self) { row in
+                HStack(spacing: 7) {
+                    ForEach(row, id: \.self) { key in keyButton(key) }
                 }
             }
         }
-        .overlay { Rectangle().stroke(PaperTheme.rule, lineWidth: 0.7) }
     }
 
     private func keyButton(_ key: String) -> some View {
@@ -124,10 +115,10 @@ struct CalculatorKeypad: View {
 /// 让按键文字统一成大号、铺满格子的样式
 private extension View {
     func keyLabel() -> some View {
-        self.font(.title2)
+        self.font(.system(.title2, design: .rounded, weight: .medium))
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 9)
             .frame(minHeight: 52)
             .fixedSize(horizontal: false, vertical: true)
             .contentShape(Rectangle())
@@ -137,8 +128,9 @@ private extension View {
 private struct PaperKeyStyle: ButtonStyle {
     var soft = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(PaperTheme.ink)
-            .background(configuration.isPressed ? PaperTheme.rule.opacity(0.55) : (soft ? PaperTheme.soft.opacity(0.55) : Color.clear))
+        configuration.label.foregroundStyle(soft ? PaperTheme.accent : PaperTheme.ink)
+            .background(configuration.isPressed ? PaperTheme.rule : (soft ? PaperTheme.tone(PaperTheme.blue) : PaperTheme.surface),
+                        in: RoundedRectangle(cornerRadius: 15, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }

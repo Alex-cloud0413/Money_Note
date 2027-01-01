@@ -20,10 +20,9 @@ struct ControlledGlassTabBar: View {
 
     private static let inset: CGFloat = 5
     private static let items: [(title: String, symbol: String)] = [
-        ("明细", "text.alignleft"),
-        ("账本", "books.vertical"),
-        ("统计", "chart.bar.xaxis"),
-        ("预算", "circle.dashed")
+        ("明细", "list.bullet.rectangle"),
+        ("统计", "chart.bar.fill"),
+        ("复盘", "sparkles")
     ]
 
     init(selection: Binding<Int>, onSelectionFeedback: @escaping () -> Void = {}) {
@@ -96,7 +95,7 @@ struct ControlledGlassTabBar: View {
 
     private func selectionFill(slotWidth: CGFloat) -> some View {
         Capsule()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.075))
+            .fill(PaperTheme.blue.opacity(colorScheme == .dark ? 0.20 : 0.14))
             .overlay {
                 Capsule().strokeBorder(
                     LinearGradient(
@@ -140,7 +139,7 @@ struct ControlledGlassTabBar: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .foregroundStyle(isSelected ? PaperTheme.accent : PaperTheme.muted)
             .frame(maxWidth: .infinity, minHeight: itemHeight)
             .contentShape(Rectangle())
         }

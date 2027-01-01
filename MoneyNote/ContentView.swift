@@ -1,16 +1,12 @@
 import SwiftUI
 import SwiftData
 
-struct ContentView: View {
-    private struct TimelineRowID: Hashable {
-        let record: PersistentIdentifier
-    }
+private let ledgerRowInsets = EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
 
+struct ContentView: View {
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var session: AppSession
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
     @Query(sort: \TxRecord.date, order: .reverse) private var transactions: [TxRecord]
     @Query private var subscriptions: [SubscriptionModel]
     @Query private var budgets: [BudgetModel]
@@ -23,8 +19,7 @@ struct ContentView: View {
     @State private var deletingInstallment: TxRecord?
     private var todayExpenses: [TxRecord] {
         transactions.filter {
-            !$0.isTrashed && $0.ledgerKey == ledger && $0.type == .expense &&
-            Calendar.current.isDateInToday($0.date)
+            $0.isDetailExpense && Calendar.current.isDateInToday(LedgerSnapshot.recognitionDate($0))
         }
     }
     private var initialDate: Date {
@@ -35,7 +30,7 @@ struct ContentView: View {
         return Calendar.current.date(from: parts) ?? session.month
     }
     var body: some View {
-        let monthlyRecords = LedgerAnalytics.records(transactions, ledger: ledger, month: session.month)
+        let monthlyRecords = LedgerAnalytics.timeline(transactions, month: session.month)
         return NavigationStack {
             GeometryReader { geometry in
                 let wide = geometry.size.width >= 800 && !typeSize.isAccessibilitySize
@@ -73,64 +68,70 @@ struct ContentView: View {
                 }
         }
     }
-    private func summary(records: [TxRecord]) -> some View {
-        let totals = records.reduce(into: (expense: 0.0, income: 0.0)) { totals, record in
-            if record.type == .expense { totals.expense += record.amount }
-            else { totals.income += record.amount }
-        }
-        return VStack(alignment: .leading, spacing: 18) {
-            MonthLedgerSummary(expense: totals.expense, income: totals.income)
-            if let budget = BudgetRules.effective(budgets, ledger: ledger, month: session.month).first(where: { $0.isTotal }) {
-                BudgetProgressCard(title: "总预算", icon: "circle.dashed", spent: totals.expense, limit: budget.amount,
-                                   compact: true)
+    private func summary(records: [TxRecord], income: Double) -> some View {
+        let expense = LedgerAnalytics.detailExpenseTotal(records)
+        return VStack(alignment: .leading, spacing: 14) {
+            ReviewCard()
+                .buttonStyle(.plain)
+            VStack(spacing: 18) {
+                MonthLedgerSummary(expense: expense, income: income)
+                if let budget = BudgetRules.effective(budgets, month: session.month).first(where: { $0.isTotal && $0.amount > 0 }) {
+                    BudgetProgressCard(title: "预算", spent: expense, limit: budget.amount, compact: true)
+                }
             }
-            HStack(spacing: 16) {
+            .ledgerPanel()
+            AdaptiveRow {
                 PinnedCategoryCards(records: records)
-                Spacer(minLength: 0)
                 Button {
                     EntryFeedback.tap()
                     showingAdd = true
                 } label: {
-                    Label("记一笔", systemImage: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 48)
-                        .background(PaperTheme.soft, in: RoundedRectangle(cornerRadius: 4))
+                    HStack(spacing: 7) {
+                        Image(systemName: "plus").accessibilityHidden(true)
+                        Text("记一笔")
+                    }
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(PaperTheme.onAccent)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(PaperTheme.accent, in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("addTransaction")
             }
         }
-        .padding(.top, 8)
-        .padding(.bottom, 18)
+        .padding(.bottom, 10)
     }
 
     private func summaryRows(records: [TxRecord]) -> some View {
         let expenses = todayExpenses
+        let receipts = LedgerSnapshot(records: transactions.filter { $0.type == .income }, subscriptions: subscriptions)
+        let calendar = Calendar.current
+        let month = calendar.dateInterval(of: .month, for: session.month) ?? DateInterval()
+        let income = receipts.amounts(from: month.start, to: month.end, ledger: nil).income
+        let todayTotal = LedgerAnalytics.detailExpenseTotal(expenses)
         return Section {
-            summary(records: records).listRowInsets(ledgerRowInsets)
+            summary(records: records, income: income).listRowInsets(ledgerRowInsets)
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
             Button { todayExpanded.toggle() } label: {
                 HStack(spacing: 10) {
                     AdaptiveRow {
-                        Text("今日支出").font(.subheadline.weight(.semibold))
+                        Label("今日支出", systemImage: "calendar")
+                            .font(.subheadline.weight(.semibold))
+                            .labelStyle(LedgerLabelStyle(color: PaperTheme.accent))
                         AdaptiveSpacer()
-                        Text(expenses.reduce(0) { $0 + $1.amount }.asCurrency)
-                            .font(.subheadline).monospacedDigit()
+                        Text(todayTotal.asCurrency)
+                            .font(.system(.subheadline, design: .rounded, weight: .semibold)).monospacedDigit()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .rotationEffect(.degrees(todayExpanded ? 90 : 0))
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: todayExpanded)
-                        .accessibilityHidden(true)
+                    DisclosureChevron(expanded: todayExpanded)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("todayExpenseToggle")
+            .accessibilityLabel("今日支出，\(todayTotal.asCurrency)")
             .accessibilityValue(todayExpanded ? "已展开" : "已收起")
             .listRowInsets(ledgerRowInsets)
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -143,75 +144,68 @@ struct ContentView: View {
                         .listRowInsets(ledgerRowInsets)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 } else {
-                    ForEach(expenses) { record in
-                        transactionListRow(record, mutesAllAllocations: true)
+                    DailyTransactionRows(entries: DailyLedgerRows(expenses), inTodaySummary: true) { record in
+                        transactionListRow(record, placement: .todaySummary)
                             .accessibilityIdentifier("todayExpenseRow")
                     }
+                    .id(Calendar.current.startOfDay(for: .now))
                 }
             }
         }
     }
 
-    private var ledgerRowInsets: EdgeInsets {
-        EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
-    }
-
     private func ledgerList<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
+        // A completed review must not interrupt browsing. Only a successful entry save resets the list.
         PaperList(content: rows)
+            .id(session.transactionSaveRevision)
             .listStyle(.plain).listSectionSpacing(10).scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
     }
 
     private func recordList(records: [TxRecord], includeSummary: Bool) -> some View {
         // Capture one grouping for all lazy section/header closures in this render.
-        let grouped = Dictionary(grouping: records) { Calendar.current.startOfDay(for: $0.date) }
+        let grouped = Dictionary(grouping: records) { Calendar.current.startOfDay(for: LedgerSnapshot.recognitionDate($0)) }
         let days = grouped.keys.sorted(by: >)
-        return ScrollViewReader { reader in
-            ledgerList {
-                if includeSummary { summaryRows(records: records) }
-                if records.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("这个月还是空白。")
-                                .font(.title2.weight(.semibold))
-                            Text("第一笔会记入上方所选月份。")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Button("记一笔") {
-                                EntryFeedback.tap()
-                                showingAdd = true
-                            }
-                                .buttonStyle(PrimaryButtonStyle())
-                                .padding(.top, 10)
+        return ledgerList {
+            if includeSummary { summaryRows(records: records) }
+            if records.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("这个月还是空白。")
+                            .font(.title2.weight(.semibold))
+                        Text("第一笔会记入上方所选月份。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button("记一笔") {
+                            EntryFeedback.tap()
+                            showingAdd = true
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 28)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                            .buttonStyle(PrimaryButtonStyle())
+                            .padding(.top, 10)
                     }
-                }
-                ForEach(days, id: \.self) { day in
-                    let dayRecords = grouped[day] ?? []
-                    Section {
-                        ForEach(dayRecords) { record in
-                            transactionListRow(record)
-                                .id(TimelineRowID(record: record.persistentModelID))
-                        }
-                    } header: {
-                        DayHeader(day: day, total: dayRecords.reduce(0) { $0 + $1.signedAmount })
-                            .listRowInsets(ledgerRowInsets)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 28)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
-            .onChange(of: session.selectedRecord) { _, record in
-                if let record { reader.scrollTo(TimelineRowID(record: record), anchor: .center) }
+            ForEach(days, id: \.self) { day in
+                let dayRecords = grouped[day] ?? []
+                Section {
+                    DailyTransactionRows(entries: DailyLedgerRows(dayRecords)) { record in
+                        transactionListRow(record)
+                    }
+                } header: {
+                    DayHeader(day: day, total: dayRecords.reduce(0) { $0 + $1.signedAmount },
+                              includesPlans: dayRecords.contains { !LedgerSnapshot.isRecognized($0) })
+                        .listRowInsets(ledgerRowInsets)
+                }
             }
         }
     }
 
-    private func transactionListRow(_ record: TxRecord, mutesAllAllocations: Bool = false) -> some View {
+    private func transactionListRow(_ record: TxRecord, placement: TransactionRow.Placement = .timeline) -> some View {
         Button { edit(record) } label: {
-            TransactionRow(transaction: record, subscription: subscription(for: record),
-                           mutesAllAllocations: mutesAllAllocations)
+            TransactionRow(transaction: record, subscription: subscription(for: record), placement: placement)
                 .contentShape(Rectangle())
         }
             .buttonStyle(.plain).listRowBackground(Color.clear)
@@ -241,49 +235,117 @@ struct ContentView: View {
 
 }
 
-private struct MonthLedgerSummary: View {
+private struct DisclosureChevron: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let expanded: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(PaperTheme.muted)
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct DailyTransactionRows<Row: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var expenseSize = 42.0
+    let entries: DailyLedgerRows
+    var inTodaySummary = false
+    let row: (TxRecord) -> Row
+    @State private var expanded = false
+
+    private var allocationSummary: String {
+        var label = "\(entries.allocations.count) 笔"
+        if !expanded {
+            if entries.allocations.contains(where: { $0.isInstallment && $0.paymentMode == .installment && $0.paidAt == nil }) {
+                label += " · 含待付"
+            } else if entries.allocations.contains(where: { $0.isInstallment && $0.paymentMode == .legacy }) {
+                label += " · 待核对"
+            }
+        }
+        return label
+    }
+
+    var body: some View {
+        ForEach(entries.regular, content: row)
+        if !entries.allocations.isEmpty {
+            Button { expanded.toggle() } label: {
+                AdaptiveRow {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(PaperTheme.accent)
+                            .frame(width: 38, height: 38)
+                            .background(PaperTheme.tone(PaperTheme.blue), in: Circle())
+                            .padding(.trailing, 4)
+                        Text("分期摊销").font(.subheadline.weight(.medium)).foregroundStyle(PaperTheme.ink)
+                        Text(allocationSummary).font(.caption).foregroundStyle(PaperTheme.muted)
+                        DisclosureChevron(expanded: expanded)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    MoneyText(value: entries.allocationTotal, style: .subheadline, prefix: "−", design: .rounded)
+                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
+                        .layoutPriority(1)
+                }
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 54)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(inTodaySummary ? "todayAllocationToggle" : "dayAllocationToggle")
+            .accessibilityLabel("分期摊销，\(allocationSummary)，合计 \(entries.allocationTotal.asCurrency)")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .listRowInsets(ledgerRowInsets)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            if expanded {
+                ForEach(entries.allocations, content: row)
+            }
+        }
+    }
+}
+
+private struct MonthLedgerSummary: View {
     let expense: Double
     let income: Double
+
     var body: some View {
+        // Fit both values together, so a longer amount never shrinks just one side.
         ViewThatFits(in: .horizontal) {
-            if !typeSize.isAccessibilitySize {
-                HStack(alignment: .lastTextBaseline, spacing: 20) {
-                    metric("当月支出", expense, font: expenseFont, alignment: .leading, showsTitle: false)
-                    Spacer(minLength: 0)
-                    metric("收入", income, font: .title3.weight(.medium), alignment: .trailing)
-                }
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                metric("当月支出", expense, font: expenseFont, alignment: .leading, showsTitle: false, scrolls: true)
-                metric("收入", income, font: .title3.weight(.medium), alignment: .leading, scrolls: true)
-            }
+            row(.title2)
+            row(.title3)
+            row(.body)
+            row(.callout)
+            row(.body, labelsAbove: true)
+            row(.caption, labelsAbove: true)
+            row(.system(size: 16), labelsAbove: true)
+            ScrollView(.horizontal) { row(.body, labelsAbove: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    private var expenseFont: Font { .system(size: expenseSize, weight: .medium) }
 
-    private func metric(_ title: String, _ value: Double, font: Font,
-                        alignment: HorizontalAlignment, showsTitle: Bool = true, scrolls: Bool = false) -> some View {
-        VStack(alignment: alignment, spacing: 5) {
-            if showsTitle { Text(title).font(.subheadline).foregroundStyle(.secondary) }
-            if scrolls {
-                ViewThatFits(in: .horizontal) {
-                    amount(value, font: font)
-                    ScrollView(.horizontal) { amount(value, font: font) }
-                }
-            } else {
-                amount(value, font: font)
-            }
+    private func row(_ font: Font, labelsAbove: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            metric("支出", expense, color: PaperTheme.expense, labelsAbove: labelsAbove)
+            Spacer(minLength: 12)
+            metric("收入", income, color: PaperTheme.income, labelsAbove: labelsAbove)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(value.asCurrency)
+        .font(font.weight(.semibold))
     }
 
-    private func amount(_ value: Double, font: Font) -> some View {
-        Text(value.asCurrency).font(font).monospacedDigit().fixedSize()
+    private func metric(_ title: String, _ value: Double, color: Color, labelsAbove: Bool) -> some View {
+        let layout = labelsAbove
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        return layout {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(color)
+            Text(value.asCurrency).fontDesign(.rounded).monospacedDigit()
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("当月\(title)")
+        .accessibilityValue(value.asCurrency)
     }
 }
 
@@ -291,7 +353,7 @@ struct MoneyText: View {
     let value: Double
     var style: Font.TextStyle = .body
     var prefix = ""
-    var design: Font.Design = .serif
+    var design: Font.Design = .rounded
     var body: some View {
         ViewThatFits(in: .horizontal) {
             amount
@@ -306,31 +368,40 @@ struct MoneyText: View {
 }
 
 struct DayHeader: View {
-    let day: Date; let total: Double
+    let day: Date
+    let total: Double
+    let includesPlans: Bool
     var body: some View {
-        AdaptiveRow { Text(day.asDayTitle); AdaptiveSpacer(); Text(total.asCurrency) }
-            .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+        AdaptiveRow {
+            Text(day.asDayTitle)
+            AdaptiveSpacer()
+            let net = abs(total) < 0.005 ? 0 : total
+            HStack(spacing: 5) {
+                Text(includesPlans ? "结余（含计划）" : "结余")
+                Text((net > 0 ? "+" : "") + net.asCurrency)
+                    .foregroundStyle(net > 0 ? PaperTheme.income : PaperTheme.muted)
+            }
+            .accessibilityElement(children: .combine)
+        }
+            .font(.footnote.weight(.medium)).monospacedDigit().foregroundStyle(PaperTheme.muted)
     }
 }
 
 struct TransactionRow: View {
+    enum Placement { case standard, timeline, todaySummary }
+
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorSchemeContrast) private var contrast
     let transaction: TxRecord
     var subscription: SubscriptionModel? = nil
-    var mutesAllAllocations = false
-
-    private static let allocationInk = PaperTheme.adaptive(0xB4B4B4, 0x585858)
-    private static let allocationDetailInk = PaperTheme.adaptive(0xB8B8B8, 0x4F4F4F)
-    private static let detailInk = PaperTheme.adaptive(0x6D6D6D, 0xA7A7A7)
+    var placement: Placement = .standard
+    var displayedAmount: Double? = nil
 
     var body: some View {
         let ink = rowInk
-        let metadataInk = isAllocation ? Self.allocationDetailInk : Self.detailInk
         AdaptiveRow {
             HStack(spacing: 12) {
-                CategoryGlyph(name: transaction.categoryName, icon: transaction.categoryIcon, size: 36)
-                    .background(PaperTheme.soft, in: RoundedRectangle(cornerRadius: 9))
+                CategoryGlyph(name: transaction.categoryName, icon: transaction.categoryIcon, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.body.weight(.medium))
@@ -341,17 +412,18 @@ struct TransactionRow: View {
                     let metadata = detail
                     if !metadata.isEmpty {
                         Text(metadata)
-                            .font(.caption2)
+                            .font(.caption)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
                             .fixedSize(horizontal: false, vertical: true)
-                            .foregroundStyle(contrast == .increased ? PaperTheme.ink : metadataInk)
+                            .foregroundStyle(contrast == .increased ? PaperTheme.ink : PaperTheme.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            MoneyText(value: transaction.amount, prefix: transaction.type == .expense ? "−" : "+", design: .default)
-                .foregroundStyle(ink)
+            MoneyText(value: displayedAmount ?? transaction.amount, prefix: transaction.type == .expense ? "−" : "+")
+                .fontWeight(.medium)
+                .foregroundStyle(transaction.type == .income ? PaperTheme.income : ink)
                 .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
                 .layoutPriority(1)
@@ -360,8 +432,9 @@ struct TransactionRow: View {
         .accessibilityElement(children: .combine)
     }
     private var rowInk: Color {
-        let muted = (mutesAllAllocations && isAllocation) || isLaterAllocation
-        return contrast == .increased || !muted ? PaperTheme.ink : Self.allocationInk
+        let muted = (placement == .todaySummary && isAllocation) || isLaterAllocation
+        if contrast == .increased || !muted { return PaperTheme.ink }
+        return PaperTheme.muted
     }
     private var isAllocation: Bool { transaction.isInstallment || transaction.isSubscription }
     private var isLaterAllocation: Bool {
@@ -377,17 +450,31 @@ struct TransactionRow: View {
     }
     private var detail: String {
         var parts: [String] = []
+        if transaction.ledgerKey == "work" { parts.append("个人事业") }
+        else if transaction.ledgerKey != LedgerChoice.legacyKey { parts.append("原自定义账本") }
         if transaction.isInstallment {
+            switch transaction.paymentMode {
+            case .legacy: parts.append("待核对")
+            case .prepaid:
+                if let total = transaction.prepaidTotal {
+                    let label = transaction.type == .expense ? "已付 " : "已收 "
+                    parts.append(label + total.asCurrency)
+                }
+            case .installment:
+                let paid = transaction.paidAt != nil
+                if transaction.type == .expense { parts.append(paid ? "已付" : "待付") }
+                else { parts.append(paid ? "已收" : "待收") }
+            }
             let label = transaction.allocation == .day ? "按天平摊" : "分期"
             parts.append("\(label) \(transaction.installmentIndex)/\(transaction.installmentCount)")
         }
         if transaction.isSubscription {
             parts.append(transaction.allocation == .day ? "订阅 · 按天平摊" : "订阅平摊")
         }
-        if let foreign = transaction.foreignAmount {
+        if let foreign = transaction.foreignAmount, (displayedAmount ?? transaction.amount) == transaction.amount {
             parts.append(foreign.quote.currency.display(foreign.original))
         }
-        if transaction.date > .now { parts.append("计划") }
+        if transaction.paymentState(at: .now) == "计划" { parts.append("计划") }
         return parts.joined(separator: " · ")
     }
 }

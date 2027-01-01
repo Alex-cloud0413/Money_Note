@@ -51,8 +51,8 @@ final class TxRecord {
     var allocationRaw: String? = nil
     var foreignAmountRaw: String? = nil
     var allocation: AllocationUnit {
-        get { allocationRaw.flatMap(AllocationUnit.init(rawValue:)) ?? .month }
-        set { allocationRaw = newValue == .day ? newValue.rawValue : nil }
+        get { AllocationDetails(raw: allocationRaw).unit }
+        set { updateAllocation { $0.unit = newValue } }
     }
     var foreignAmount: ForeignAmount? {
         get { ForeignAmount(payload: foreignAmountRaw) }
@@ -117,4 +117,136 @@ final class TxRecord {
 
     /// 是不是订阅自动生成的平摊流水
     var isSubscription: Bool { !subscriptionUID.isEmpty }
+}
+
+extension TxRecord {
+    var isActiveTransaction: Bool { !isTrashed && !isReviewMetadata }
+
+    /// SwiftData can mirror a private review-zone CD_TxRecord into the local store.
+    /// Only exclude its empty row with a recognized payload. Never edit or delete it.
+    var isReviewMetadata: Bool {
+        guard amount == 0, categoryName.isEmpty, categoryIcon.isEmpty, subcategoryName.isEmpty,
+              !isSubscription, !isInstallment, installmentGroupID == nil,
+              let data = Data(base64Encoded: note),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        let profile = fields["profile"] as? [String: Any] ?? fields
+        if profile["goal"] is String, profile["changed"] is NSNumber,
+           profile["authorizationChanged"] is NSNumber, profile["balanceChanged"] is NSNumber { return true }
+        guard let id = fields["id"] as? String, !id.isEmpty, fields["changed"] is NSNumber else { return false }
+        if fields["text"] is String, fields["preference"] is Bool, fields["deleted"] is Bool { return true }
+        return fields["kind"] is String && fields["state"] is Int && fields["fingerprint"] is String
+            && fields["from"] is NSNumber && fields["to"] is NSNumber && fields["proposalHandled"] is Bool
+    }
+}
+
+nonisolated enum PaymentMode: String, Codable, CaseIterable {
+    case legacy = "待核对"
+    case prepaid = "已付款平摊"
+    case installment = "分期付款"
+}
+
+/// Keep the existing SwiftData/CloudKit field and its original nil / 按天 representation
+/// until a user explicitly supplies payment details. A read never migrates a record.
+nonisolated struct AllocationDetails: Codable, Equatable {
+    struct Ownership: Codable, Equatable {
+        var through: Date
+        var ledger: String
+    }
+
+    var unit: AllocationUnit = .month
+    var mode: PaymentMode?
+    var paid: Date?
+    var total: Double?
+    var edited: Date?
+    var entryID: String?
+    var owners: [Ownership]?
+
+    init(raw: String?) {
+        guard let raw else { return }
+        if let legacy = AllocationUnit(rawValue: raw) { unit = legacy; return }
+        if let decoded = try? JSONDecoder().decode(Self.self, from: Data(raw.utf8)) {
+            self = decoded
+        }
+    }
+
+    var encoded: String? {
+        if mode == nil && paid == nil && total == nil && edited == nil && entryID == nil && owners == nil {
+            return unit == .day ? unit.rawValue : nil
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension TxRecord {
+    private func updateAllocation(_ edit: (inout AllocationDetails) -> Void) {
+        var details = AllocationDetails(raw: allocationRaw)
+        let before = details
+        edit(&details)
+        if details != before { allocationRaw = details.encoded }
+    }
+
+    var paymentMode: PaymentMode { AllocationDetails(raw: allocationRaw).mode ?? .legacy }
+
+    var paidAt: Date? {
+        guard isInstallment, paymentMode == .installment else { return nil }
+        return AllocationDetails(raw: allocationRaw).paid
+    }
+
+    /// Only the first share carries the full payment. Subsequent shares are costs only.
+    var prepaidTotal: Double? {
+        guard installmentIndex == 1, paymentMode == .prepaid else { return nil }
+        return AllocationDetails(raw: allocationRaw).total
+    }
+    var prepaidDate: Date? {
+        guard installmentIndex == 1, paymentMode == .prepaid else { return nil }
+        return AllocationDetails(raw: allocationRaw).paid
+    }
+    var subscriptionPayment: Double? {
+        guard isSubscription else { return nil }
+        return AllocationDetails(raw: allocationRaw).total
+    }
+    var subscriptionPaymentDate: Date? {
+        guard isSubscription else { return nil }
+        return AllocationDetails(raw: allocationRaw).paid
+    }
+    var reviewEditedAt: Date? { AllocationDetails(raw: allocationRaw).edited }
+    var reviewID: String {
+        if isSubscription { return "sub.\(subscriptionUID).\(subscriptionMonthKey)" }
+        if let group = installmentGroupID { return "plan.\(group.uuidString).\(installmentIndex)" }
+        return "entry." + (AllocationDetails(raw: allocationRaw).entryID ?? legacyReviewKey)
+    }
+
+    private var legacyReviewKey: String {
+        let originalDate = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        return "\(createdAt.timeIntervalSinceReferenceDate.bitPattern).\(originalDate)"
+    }
+
+    func markForReview(at time: Date = .now, newEntry: Bool = false) {
+        updateAllocation {
+            if installmentGroupID == nil && !isSubscription && $0.entryID == nil {
+                $0.entryID = newEntry ? UUID().uuidString : legacyReviewKey
+            }
+            $0.edited = time
+        }
+    }
+
+    func setPayment(_ mode: PaymentMode, paid: Date? = nil, total: Double? = nil) {
+        guard isInstallment else { return }
+        updateAllocation {
+            $0.mode = mode
+            $0.paid = mode == .installment || (mode == .prepaid && installmentIndex == 1) ? paid : nil
+            $0.total = mode == .prepaid && installmentIndex == 1 ? total : nil
+        }
+    }
+
+    func setSubscriptionPayment(total: Double?, paid: Date?) {
+        guard isSubscription else { return }
+        updateAllocation {
+            $0.total = total
+            $0.paid = total != nil ? paid : nil
+        }
+    }
 }

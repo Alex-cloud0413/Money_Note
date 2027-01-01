@@ -1,30 +1,41 @@
 import SwiftUI
 import SwiftData
 
+/// Until the first edit, resolve the union of all previous lists. Keep the original
+/// preference keys untouched, including when the user later clears the unified list.
+private struct PinnedPreferences: DynamicProperty {
+    @AppStorage("unifiedPinnedCategories") private var saved: String?
+    @Query private var ledgers: [LedgerModel]
+
+    func names(in categories: [CategoryModel]) -> [String] {
+        let raw = saved ?? LedgerChoice.choices(ledgers).compactMap { ledger in
+            let key = ledger.id == LedgerChoice.legacyKey ? "pinnedCategoryNames" : "pinnedCategoryNames." + ledger.id
+            return UserDefaults.standard.string(forKey: key)
+        }.joined(separator: "\n")
+        return CategoryOperations.resolvedPins(raw, categories: categories)
+    }
+
+    func save(_ names: [String]) { saved = names.joined(separator: "\n") }
+}
+
 struct PinnedCategoryCards: View {
     let records: [TxRecord]
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
-    var body: some View { PinnedLedgerCards(ledger: ledger, records: records).id(ledger) }
-}
-private struct PinnedLedgerCards: View {
-    let records: [TxRecord]
-    @AppStorage private var raw: String
+    private var pins = PinnedPreferences()
     @Query private var categories: [CategoryModel]
     @State private var showing = false
-    init(ledger: String, records: [TxRecord]) {
-        self.records = records
-        _raw = AppStorage(wrappedValue: "", ledger == "life" ? "pinnedCategoryNames" : "pinnedCategoryNames." + ledger)
-    }
-    private var names: [String] { CategoryOperations.resolvedPins(raw, categories: categories) }
     var body: some View {
+        let names = pins.names(in: categories)
         if !names.isEmpty {
             Button {
                 EntryFeedback.tap()
                 showing = true
             } label: {
-                Text("关注分类")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+                Label("关注分类", systemImage: "star.fill")
+                    .labelStyle(LedgerLabelStyle(color: PaperTheme.yellow))
+                    .font(.callout.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .center)
+                    .background(PaperTheme.surface, in: Capsule())
+                    .overlay { Capsule().strokeBorder(PaperTheme.rule, lineWidth: 0.75) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -55,9 +66,7 @@ private struct PinnedCategorySummary: View {
                             Text(name)
                         }
                         AdaptiveSpacer()
-                        MoneyText(value: records.filter {
-                            !$0.isTrashed && $0.type == .expense && $0.categoryName == name
-                        }.reduce(0) { $0 + $1.amount })
+                        MoneyText(value: LedgerAnalytics.detailExpenseTotal(records.filter { $0.categoryName == name }))
                     }
                     .padding(.vertical, 8)
                     .listRowBackground(Color.clear)
@@ -73,29 +82,27 @@ private struct PinnedCategorySummary: View {
 }
 struct PinnedCategoryPicker: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
     var body: some View {
         NavigationStack {
-            VStack { LedgerPicker(); PinnedSelection(ledger: ledger).id(ledger) }
+            PinnedSelection()
                 .paperScreen().navigationTitle("关注分类").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Label("完成", systemImage: "checkmark") } } }
         }
     }
 }
 private struct PinnedSelection: View {
-    @AppStorage private var raw: String
+    private var pins = PinnedPreferences()
     @Query(sort: \CategoryModel.sortOrder) private var categories: [CategoryModel]
-    init(ledger: String) { _raw = AppStorage(wrappedValue: "", ledger == "life" ? "pinnedCategoryNames" : "pinnedCategoryNames." + ledger) }
-    private var names: [String] { CategoryOperations.resolvedPins(raw, categories: categories) }
     var body: some View {
+        let names = pins.names(in: categories)
         PaperList {
-            Section { Text("选中后立即生效，仅影响当前账本。在明细页点按「关注分类」即可查看所选月份的支出。")
+            Section { Text("在明细页点按「关注分类」查看所选月份的分类成本，包含生活和个人事业。")
                 .font(.footnote).foregroundStyle(.secondary) }
             ForEach(categories.filter { $0.parent == nil && $0.type == .expense && (!$0.isArchived || names.contains($0.name)) }) { category in
                 Button {
                     var selected = names
                     if selected.contains(category.name) { selected.removeAll { $0 == category.name } } else { selected.append(category.name) }
-                    raw = selected.joined(separator: "\n")
+                    pins.save(selected)
                 } label: {
                     HStack {
                         CategoryGlyph(name: category.name, icon: category.icon)

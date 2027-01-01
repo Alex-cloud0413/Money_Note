@@ -39,7 +39,8 @@ final class BudgetModel {
 
 
 enum BudgetRules {
-    static func effective(_ budgets: [BudgetModel], ledger: String, month: Date) -> [BudgetModel] {
+    // The original key locates saved limits only. Spending includes all transaction scopes.
+    static func effective(_ budgets: [BudgetModel], ledger: String = LedgerChoice.legacyKey, month: Date) -> [BudgetModel] {
         let key = SubscriptionEngine.monthKey(month)
         let candidates = budgets.filter { $0.ledgerKey == ledger && $0.monthKey == key }
         return Dictionary(grouping: candidates, by: \.categoryName).compactMap { _, group in group.first }

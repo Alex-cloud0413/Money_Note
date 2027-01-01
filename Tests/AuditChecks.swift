@@ -16,6 +16,7 @@ struct AuditChecks {
             print("PASS: renamed categories, monthly budgets and recoverable deletion survive restart")
             return
         }
+        dailyLedgerRowChecks()
         try installmentDeletionChecks(context)
         let today = Calendar.current.startOfDay(for: .now)
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
@@ -104,6 +105,42 @@ struct AuditChecks {
         print("PASS: calculator invalid arithmetic and CSV escaping")
         try context.save()
     }
+
+    @MainActor private static func dailyLedgerRowChecks() {
+        let day = Calendar.current.startOfDay(for: .now)
+        func entry(_ amount: Double, type: TransactionType = .expense, periods: Int = 1) -> TxRecord {
+            TxRecord(amount: amount, type: type, categoryName: "其他", categoryIcon: "", date: day,
+                     installmentGroupID: periods > 1 ? UUID() : nil, installmentCount: periods)
+        }
+        let purchase = entry(25)
+        let income = entry(100, type: .income, periods: 3)
+        let first = entry(30.01, periods: 3)
+        let daily = entry(1.02, periods: 90)
+        daily.allocation = .day
+        daily.installmentIndex = 2
+        let legacy = entry(5, periods: 12)
+        legacy.installmentGroupID = nil
+        let monthlySub = entry(9.99)
+        monthlySub.subscriptionUID = "monthly"
+        let dailySub = entry(0.08)
+        dailySub.subscriptionUID = "daily"
+        dailySub.allocation = .day
+        let other = entry(50, periods: 2)
+        other.ledgerKey = "work"
+        let deleted = entry(60, periods: 2)
+        deleted.deletedAt = day
+
+        let records = [daily, purchase, monthlySub, other, first, income, deleted, legacy, dailySub]
+        let visible = LedgerAnalytics.records(records, ledger: "life", month: day)
+        let rows = DailyLedgerRows(visible)
+        precondition(rows.regular.elementsEqual([purchase, income], by: { $0 === $1 }))
+        precondition(rows.allocations.elementsEqual([daily, monthlySub, first, legacy, dailySub], by: { $0 === $1 }))
+        precondition(abs(rows.allocationTotal - 46.10) < 0.00001)
+        precondition(DailyLedgerRows([first]).allocations.first === first)
+        precondition(DailyLedgerRows([purchase, income]).allocations.isEmpty)
+        print("PASS: daily rows group only visible installment and subscription expenses in original order")
+    }
+
     @MainActor private static func installmentDeletionChecks(_ context: ModelContext) throws {
         let start = Calendar.current.startOfDay(for: .now)
         let groupID = UUID()

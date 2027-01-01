@@ -2,6 +2,9 @@ import SwiftUI
 import SwiftData
 import Combine
 import CoreData
+import BackgroundTasks
+import CloudKit
+import UIKit
 
 @MainActor
 final class StoreLoader: ObservableObject {
@@ -37,11 +40,27 @@ final class StoreLoader: ObservableObject {
 struct MoneyNoteApp: App {
     @StateObject private var store = StoreLoader()
     @StateObject private var session = AppSession()
+    @StateObject private var reviews = ReviewStore()
+    @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
             Group {
                 if let container = store.container {
                     MainTabView().modelContainer(container)
+                        .environmentObject(reviews)
+                        .task { reviews.attach(container.mainContext) }
+                        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)
+                            .receive(on: RunLoop.main)) { _ in reviews.refresh() }
+                        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
+                            .receive(on: RunLoop.main)) { _ in reviews.refresh() }
+                        .onReceive(NotificationCenter.default.publisher(for: .reviewConfigurationChanged)) { _ in reviews.refresh() }
+                        .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)
+                            .receive(on: RunLoop.main)) { _ in reviews.accountChanged() }
+                        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in reviews.refresh() }
+                        .onChange(of: phase) { _, next in
+                            if next == .active { reviews.refresh() }
+                            if next == .background { reviews.extendBackgroundTime(); reviews.schedule() }
+                        }
                 } else {
                     ContentUnavailableView {
                         Label("暂时无法打开账本", systemImage: "externaldrive.badge.exclamationmark")
@@ -58,5 +77,13 @@ struct MoneyNoteApp: App {
                 session.cloudEvent($0)
             }
         }
+        .backgroundTask(.appRefresh(ReviewStore.refreshID)) {
+            await resumeReviews()
+        }
+    }
+
+    @MainActor private func resumeReviews() async {
+        guard let context = store.container?.mainContext else { return }
+        await reviews.backgroundRefresh(context)
     }
 }

@@ -1,142 +1,115 @@
-import SwiftUI
+import Foundation
 import SwiftData
 
-struct LedgerPicker: View {
-    @Query private var models: [LedgerModel]
-    @AppStorage("selectedLedger") private var selected = LedgerChoice.legacyKey
-    var body: some View {
-        let choices = LedgerChoice.choices(models)
-        Menu {
-            Picker("当前账本", selection: $selected) {
-                ForEach(choices) { book in Text(book.name).tag(book.id) }
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Text(choices.first { $0.id == selected }?.name ?? "生活账本")
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .font(.subheadline.weight(.medium))
-            .frame(minHeight: 44)
-        }
-        .accessibilityIdentifier("ledgerPicker")
-        .accessibilityLabel("切换账本")
-        .accessibilityValue(choices.first { $0.id == selected }?.name ?? "生活账本")
-    }
-}
+/// A filter for analytics, never a default for the next transaction.
+enum LedgerScope: String, CaseIterable {
+    case all = "全部"
+    case life = "生活"
+    case work = "个人事业"
 
-struct LedgersView: View {
-    @EnvironmentObject private var session: AppSession
-    @Query private var models: [LedgerModel]
-    @Query private var records: [TxRecord]
-    @AppStorage("selectedLedger") private var selected = LedgerChoice.legacyKey
-    @State private var editing: LedgerChoice?
-    @State private var adding = false
-
-    var body: some View {
-        let choices = LedgerChoice.choices(models)
-        let calendar = Calendar.current
-        let month = session.month
-        let spentByLedger = records.reduce(into: [String: Double]()) { totals, record in
-            guard !record.isTrashed, record.type == .expense,
-                  calendar.isDate(record.date, equalTo: month, toGranularity: .month) else { return }
-            totals[record.ledgerKey, default: 0] += record.amount
-        }
-
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    MonthPicker(month: $session.month)
-                    ForEach(choices) { book in
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Image(systemName: book.id == "work" ? "briefcase" : "book.closed")
-                                    .font(.title2)
-                                Text(book.name).font(.title3.weight(.medium))
-                                Spacer()
-                                Button { editing = book } label: {
-                                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                                }.accessibilityLabel("编辑" + book.name)
-                            }
-                            let expense = spentByLedger[book.id, default: 0]
-                            AdaptiveRow {
-                                Text(expense.asCurrency)
-                                    .font(.system(.title, design: .serif)).monospacedDigit()
-                                    .accessibilityLabel("所选月份支出")
-                                    .accessibilityValue(expense.asCurrency)
-                                AdaptiveSpacer()
-                                Button { selected = book.id; session.selection = 0 } label: {
-                                    Label("进入账本",
-                                          systemImage: selected == book.id ? "checkmark.circle.fill" : "arrow.right")
-                                        .font(.subheadline).padding(.vertical, 10)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 12)
-                    }
-                    Button { adding = true } label: {
-                        Label("新建账本", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 52)
-                    }
-                    .buttonStyle(.plain)
-                }.padding(20).readableWidth()
-            }
-            .paperScreen().navigationTitle("账本").navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $adding) { LedgerEditor() }
-            .sheet(item: $editing) { LedgerEditor(editing: $0) }
+    var key: String? {
+        switch self {
+        case .all: nil
+        case .life: LedgerChoice.legacyKey
+        case .work: "work"
         }
     }
 }
 
-struct LedgerEditor: View {
-    @EnvironmentObject private var session: AppSession
-    @State private var baseline = ""
-    @State private var setupDone = false
-    @State private var discard = false
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var context
-    @Query private var models: [LedgerModel]
-    var editing: LedgerChoice? = nil
-    @State private var name = ""
-    @State private var error: String?
-    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var valid: Bool {
-        !cleanName.isEmpty && cleanName.count <= 24 &&
-        !LedgerChoice.choices(models).contains { $0.name == cleanName && $0.id != editing?.id }
+extension LedgerAnalytics {
+    /// Details show each ordinary payment or allocation at its row amount. Include the
+    /// full selected month's shares, even those after today. Never add the prepaid lump sum.
+    static func detailExpenseTotal(_ rows: [TxRecord]) -> Double {
+        let cents = rows.lazy.filter(\.isDetailExpense).reduce(0.0) { $0 + ($1.amount * 100).rounded() }
+        return cents / 100
     }
-    var body: some View {
-        NavigationStack {
-            PaperForm {
-                Section("账本名称") {
-                    TextField("如：生活账本、事业账本", text: $name)
-                    if !cleanName.isEmpty && !valid {
-                        InlineValidation(message: cleanName.count > 24 ? "名称最多 24 个字。" : "已有同名账本，请换一个名称。")
-                    }
-                }
-                Section {
-                    Text("明细、统计和预算会按账本分别展示。更改名称不会影响已有账目。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }.paperScreen()
-                .navigationTitle(editing == nil ? "新建账本" : "编辑账本")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button { if name != baseline { discard = true } else { dismiss() } } label: { Label("取消", systemImage: "xmark") } }
-                    ToolbarItem(placement: .confirmationAction) { Button(action: save) { Label("完成", systemImage: "checkmark") }.disabled(!valid) }
-                }
-                .onAppear { guard !setupDone else { return }; name = editing?.name ?? ""; baseline = name; setupDone = true }
-                .protectDraft(setupDone && name != baseline, confirming: $discard) { dismiss() }
-                .alert("未能保存", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                    Button("好") { error = nil }
-                } message: { Text(error ?? "") }
+
+    static func timeline(_ records: [TxRecord], month: Date) -> [TxRecord] {
+        guard let period = Calendar.current.dateInterval(of: .month, for: month) else { return [] }
+        return records.filter {
+            $0.isActiveTransaction && (period.start..<period.end).contains(LedgerSnapshot.recognitionDate($0))
         }
     }
-    private func save() {
-        guard valid else { return }
-        if let key = editing?.id, let model = models.first(where: { $0.key == key }) {
-            model.name = cleanName
-            model.updatedAt = .now
-        } else {
-            context.insert(LedgerModel(key: editing?.id ?? UUID().uuidString, name: cleanName))
+}
+
+extension TxRecord {
+    /// Unconfirmed installments remain visible as pending in the timeline.
+    var isDetailExpense: Bool {
+        isActiveTransaction && type == .expense && (!isInstallment || paymentMode != .installment || paidAt != nil)
+    }
+
+    var paymentLabel: String {
+        switch (type, paymentMode) {
+        case (.income, .installment): "分期收款"
+        case (.income, .prepaid): "已收款平摊"
+        default: paymentMode.rawValue
         }
-        do { try context.save(); session.saved("账本已保存"); dismiss() } catch { context.rollback(); self.error = "请稍后重试，账本尚未保存。" }
+    }
+
+    func paymentState(at now: Date) -> String {
+        if isInstallment, paymentMode == .installment, paidAt == nil { return type == .expense ? "待付" : "待收" }
+        return LedgerSnapshot.isRecognized(self, now: now) ? "已记入" : "计划"
+    }
+}
+
+
+enum StatsMetric: String, CaseIterable {
+    case cost = "成本"
+    case paid = "实际支出"
+    case received = "收入"
+}
+
+/// Reuse the same amounts in the chart, rankings and every drill-down.
+/// A payment of 6,000 split across twelve months contributes 6,000 to paid
+/// in the first month and 500 to each month's cost.
+struct StatsSeries {
+    private let metric: StatsMetric
+    private let records: [TxRecord]
+    private let payments: [PersistentIdentifier: EconomicEvent]
+
+    init(_ source: [TxRecord], subscriptions: [SubscriptionModel], ledger: String?, metric: StatsMetric) {
+        self.metric = metric
+        // Cost follows the full details timeline. Only cash flows stop at today.
+        if metric == .cost {
+            records = source.filter { $0.isDetailExpense && (ledger == nil || ledger == $0.ledgerKey) }
+            payments = [:]
+            return
+        }
+        let type: TransactionType = metric == .received ? .income : .expense
+        let candidates = source.filter { $0.isActiveTransaction && (ledger == nil || ledger == $0.ledgerKey) && $0.type == type }
+        let now = Date.now
+        let events = LedgerSnapshot(records: candidates.filter { $0.isInstallment || $0.isSubscription },
+                                    subscriptions: subscriptions, now: now).events
+        var byID = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var cash = [PersistentIdentifier: EconomicEvent]()
+        self.records = candidates.filter { record in
+            guard LedgerSnapshot.isRecognized(record, now: now) else { return false }
+            guard record.isInstallment || record.isSubscription else { return true }
+            guard let event = byID.removeValue(forKey: record.reviewID) else { return false }
+            cash[record.persistentModelID] = event
+            return true
+        }
+        payments = cash
+    }
+
+    func date(_ record: TxRecord) -> Date {
+        payments[record.persistentModelID]?.date ?? LedgerSnapshot.recognitionDate(record)
+    }
+
+    func amount(_ record: TxRecord) -> Double {
+        if metric == .cost { return EntryCurrency.CNY.rounded(record.amount) }
+        return payments[record.persistentModelID].map { abs($0.signed) } ?? record.amount
+    }
+
+    func inMonth(_ month: Date, parent: String? = nil) -> [TxRecord] {
+        guard let period = Calendar.current.dateInterval(of: .month, for: month) else { return [] }
+        return records.filter {
+            (parent == nil || $0.categoryName == parent) && (period.start..<period.end).contains(date($0))
+        }
+    }
+
+    func total(_ records: [TxRecord]) -> Double {
+        if metric == .cost { return LedgerAnalytics.detailExpenseTotal(records) }
+        return records.reduce(0) { $0 + amount($1) }
     }
 }

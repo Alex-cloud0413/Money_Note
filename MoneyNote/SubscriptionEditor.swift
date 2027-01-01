@@ -46,8 +46,6 @@ struct SubscriptionEditor: View {
 
     /// 传入要编辑的订阅；nil 表示新建
     var editing: SubscriptionModel? = nil
-    @Query private var ledgers: [LedgerModel]
-    @AppStorage("selectedLedger") private var currentLedger = LedgerChoice.legacyKey
     @State private var ledgerKey = LedgerChoice.legacyKey
 
     @State private var name = ""
@@ -185,8 +183,10 @@ struct SubscriptionEditor: View {
                 }
 
                 Section("其他") {
-                    Picker("账本", selection: $ledgerKey) {
-                        ForEach(LedgerChoice.choices(ledgers)) { Text($0.name).tag($0.id) }
+                    BusinessSelection(key: $ledgerKey, source: editing?.ledgerKey, identifier: "subscriptionBusiness")
+                    if let editing, editing.ledgerKey != ledgerKey {
+                        Text("归属从下一次续费生效，已付款周期保持原归属。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("备注")
@@ -201,7 +201,7 @@ struct SubscriptionEditor: View {
 
                 Section {
                     InlineValidation(message: validation)
-                    Text(isEditing ? "保存订阅修改会更新它已生成的平摊账目。" : "订阅按所选方式平摊，计入所选账本的统计与预算。")
+                    Text(isEditing ? "修改周期、金额或平摊方式会重新计算已生成的平摊账目。" : "每次续费计入现金流，平摊金额计入对应期间的成本。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if isEditing {
@@ -267,7 +267,7 @@ struct SubscriptionEditor: View {
             isActive = s.isActive
         } else {
             selectedParent = expenseTopCategories.first { $0.name == "其他" } ?? expenseTopCategories.first
-            ledgerKey = currentLedger
+            ledgerKey = LedgerChoice.legacyKey
         }
         baseline = fingerprint
     }
@@ -285,7 +285,14 @@ struct SubscriptionEditor: View {
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
 
         let sub: SubscriptionModel
+        let recalculate: Bool
+        let relabel: Bool
         if let s = editing {
+            relabel = s.name != trimmedName || s.categoryName != parentName || s.categoryIcon != parentIcon ||
+                s.subcategoryName != childName
+            recalculate = s.cycle != cycle || s.amount != amt || s.firstAmount != firstAmt ||
+                s.startDate != startDate || s.allocation != allocation || s.foreignAmount != foreign ||
+                s.foreignFirstAmount != (foreign != nil && hasPromo ? currency.rounded(originalFirst) : nil)
             sub = s
             s.name = trimmedName
             s.cycle = cycle
@@ -295,10 +302,12 @@ struct SubscriptionEditor: View {
             s.categoryName = parentName
             s.categoryIcon = parentIcon
             s.subcategoryName = childName
-            s.ledgerKey = ledgerKey
+            s.changeOwnership(to: ledgerKey)
             s.note = note
             s.isActive = isActive
         } else {
+            recalculate = false
+            relabel = false
             sub = SubscriptionModel(name: trimmedName,
                                         cycle: cycle,
                                         amount: amt,
@@ -318,7 +327,7 @@ struct SubscriptionEditor: View {
 
         do {
             try SubscriptionEngine.sync(modelContext, upTo: session.month, saving: false,
-                                        rewriteAmounts: true, only: sub.uid)
+                                        rewriteAmounts: recalculate, refreshLabels: relabel, only: sub.uid)
             try modelContext.save()
             session.saved(isActive ? "订阅已保存" : "订阅已停止，历史账目已保留")
             dismiss()

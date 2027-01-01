@@ -4,19 +4,29 @@ import Charts
 
 struct StatsView: View {
     @EnvironmentObject private var session: AppSession
-    @AppStorage("selectedLedger") private var ledger = LedgerChoice.legacyKey
-    @State private var type = TransactionType.expense
+    @State private var scope = LedgerScope.all
+    @State private var type = StatsMetric.cost
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 LedgerMonthHeader(month: $session.month)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker("归属", selection: $scope) {
+                            ForEach(LedgerScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("statsScope")
                         Picker("收支类型", selection: $type) {
-                            ForEach(TransactionType.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented)
-                        StatsBreakdown(ledger: ledger, month: session.month, type: type)
-                    }.padding(20).readableWidth(1100)
+                            ForEach(StatsMetric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("statsMetric")
+                        StatsBreakdown(ledger: scope.key, month: session.month, type: type)
+                            .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 28)
+                    .readableWidth(1100)
                 }
             }.readableWidth(1200).paperScreen().navigationTitle("统计").navigationBarTitleDisplayMode(.inline)
         }
@@ -26,72 +36,108 @@ struct StatsView: View {
 struct StatsBreakdown: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Query private var records: [TxRecord]
-    let ledger: String; let month: Date; let type: TransactionType
+    @Query private var subscriptions: [SubscriptionModel]
+    private var metric: String { type.rawValue }
+    let ledger: String?; let month: Date; let type: StatsMetric
     var parent: String? = nil
     private struct MonthTotal: Identifiable {
         let id: Int
         let date: Date
         let amount: Double
     }
+    private struct Slice: Identifiable {
+        let stat: CategoryTotal
+        let color: Color
+        let icon: String
+        var id: String { stat.id }
+    }
     var body: some View {
-        let monthly = LedgerAnalytics.records(records, ledger: ledger, month: month, type: type)
+        let series = StatsSeries(records, subscriptions: subscriptions, ledger: ledger, metric: type)
+        let monthly = series.inMonth(month)
         let scoped = monthly.filter { parent == nil || $0.categoryName == parent }
-        let total = scoped.reduce(0) { $0 + $1.amount }
-        let overall = monthly.reduce(0) { $0 + $1.amount }
-        let stats = LedgerAnalytics.categories(scoped, children: parent != nil)
+        let total = series.total(scoped)
+        let overall = series.total(monthly)
+        let stats = LedgerAnalytics.categories(scoped, children: parent != nil, value: series.amount)
+        let icons = Dictionary(scoped.map { ($0.categoryName, $0.categoryIcon) },
+                               uniquingKeysWith: { $0.isEmpty ? $1 : $0 })
+        let slices = stats.enumerated().map { index, stat in
+            // Keep top-level categories consistent with entry and timeline glyphs.
+            Slice(stat: stat, color: parent == nil ? PaperTheme.categoryTint(stat.name) : PaperTheme.chart[index % PaperTheme.chart.count],
+                  icon: icons[parent ?? stat.name] ?? "")
+        }
 
         VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text((parent == nil ? "本月" : parent!) + type.rawValue)
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                MoneyText(value: total, style: .largeTitle)
-                Text("\(scoped.count) 笔" + (parent == nil ? "" : " · 占本月\(type.rawValue) \(percent(overall > 0 ? total / overall : 0))"))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            summary(total: total, overall: overall, count: scoped.count, slices: slices)
             if stats.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("这个范围还没有账目。")
-                        .font(.title2.weight(.semibold))
-                    Text("可以切换月份或账本。")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("这个范围还没有账目。", systemImage: "chart.pie")
+                } description: {
+                    Text("可以切换月份或归属。")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 26)
             } else {
                 let monthTotals = (0..<6).map { index in
                     let date = Calendar.current.date(byAdding: .month, value: index - 5, to: month) ?? month
-                    let amount = LedgerAnalytics.records(records, ledger: ledger, month: date, type: type, parent: parent)
-                        .reduce(0) { $0 + $1.amount }
+                    let amount = series.total(series.inMonth(date, parent: parent))
                     return MonthTotal(id: index, date: date, amount: amount)
                 }
                 ViewThatFits(in: .horizontal) {
                     if !typeSize.isAccessibilitySize {
                         HStack(alignment: .top, spacing: 20) {
-                            rankings(stats, overall: overall).frame(minWidth: 470)
+                            rankings(slices, overall: overall).frame(minWidth: 470)
                             trend(monthTotals).frame(width: 320)
                         }
                     }
                     VStack(spacing: 20) {
-                        rankings(stats, overall: overall)
+                        rankings(slices, overall: overall)
                         trend(monthTotals)
                     }
                 }
             }
         }
     }
-    private func rankings(_ stats: [CategoryTotal], overall: Double) -> some View {
+    private func summary(total: Double, overall: Double, count: Int, slices: [Slice]) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text((parent ?? "本月") + metric)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(PaperTheme.muted)
+                ViewThatFits(in: .horizontal) {
+                    Text(total.asCurrency).font(.system(.title, design: .rounded)).monospacedDigit().fixedSize()
+                    MoneyText(value: total, style: .title3, design: .rounded)
+                }
+                    .fontWeight(.semibold)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(total.asCurrency)
+                    .accessibilityIdentifier("statsTotal")
+                Text("\(count) 笔" + (parent == nil ? "" : " · 占本月\(metric) \(percent(overall > 0 ? total / overall : 0))"))
+                    .font(.footnote).foregroundStyle(PaperTheme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if total > 0 && !typeSize.isAccessibilitySize {
+                // The list below provides the same categories and exact percentages in reading order.
+                Chart(slices) { slice in
+                    SectorMark(angle: .value("金额", slice.stat.amount), innerRadius: .ratio(0.67),
+                               angularInset: slices.count == 1 ? 0 : min(1.4, CGFloat(slice.stat.share) * 55))
+                        .cornerRadius(slices.count == 1 ? 0 : 2)
+                        .foregroundStyle(slice.color)
+                }
+                .frame(width: 94, height: 94)
+                .accessibilityHidden(true)
+            }
+        }
+        .ledgerPanel()
+    }
+
+    private func rankings(_ slices: [Slice], overall: Double) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(parent == nil ? "分类构成" : "子分类构成").font(.headline).padding(.bottom, 5)
             if parent != nil {
-                Text("选择子类查看账目").font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
+                Text("选择子类查看账目").font(.caption).foregroundStyle(PaperTheme.muted).padding(.bottom, 8)
             }
-            ForEach(stats) { stat in
+            ForEach(slices) { slice in
+                let stat = slice.stat
                 if let parent {
                     NavigationLink {
                         StatsTransactions(ledger: ledger, month: month, type: type, parent: parent, child: stat.name)
-                    } label: { rankRow(stat, overall: overall) }
+                    } label: { rankRow(slice, overall: overall) }
                     .buttonStyle(.plain)
                 } else {
                     NavigationLink {
@@ -99,58 +145,52 @@ struct StatsBreakdown: View {
                             StatsBreakdown(ledger: ledger, month: month, type: type, parent: stat.name)
                                 .padding(20).readableWidth(1100)
                         }.paperScreen().navigationTitle(stat.name).navigationBarTitleDisplayMode(.inline)
-                    } label: { rankRow(stat, overall: overall) }
+                    } label: { rankRow(slice, overall: overall) }
                         .buttonStyle(.plain).accessibilityIdentifier("category-" + stat.name)
                 }
             }
         }
-        .padding(.vertical, 16)
     }
-    private func rankRow(_ stat: CategoryTotal, overall: Double) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func rankRow(_ slice: Slice, overall: Double) -> some View {
+        let stat = slice.stat
+        return HStack(spacing: 11) {
+            CategoryGlyph(name: parent ?? stat.name, icon: slice.icon, size: 38, tint: slice.color)
             AdaptiveRow {
-                Text(stat.name).font(.body)
-                AdaptiveSpacer()
-                MoneyText(value: stat.amount, style: .headline)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            HStack(spacing: 12) {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(PaperTheme.rule).frame(height: 2)
-                        Rectangle().fill(PaperTheme.ink)
-                            .frame(width: geometry.size.width * min(max(stat.share, 0), 1), height: 2)
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(stat.name).font(.body.weight(.medium))
+                    Text(percent(stat.share) + (parent == nil ? "" : " · 占本月\(metric) \(percent(overall > 0 ? stat.amount / overall : 0))"))
+                        .font(.caption).monospacedDigit().foregroundStyle(PaperTheme.muted)
                 }
-                .frame(height: 2)
-                .accessibilityHidden(true)
-                Text(percent(stat.share)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                AdaptiveSpacer()
+                MoneyText(value: stat.amount, style: .headline, design: .rounded)
             }
-            if parent != nil {
-                Text("占本月\(type.rawValue) \(percent(overall > 0 ? stat.amount / overall : 0))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 14).contentShape(Rectangle()).accessibilityElement(children: .combine)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .padding(.vertical, 11).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
     private func trend(_ totals: [MonthTotal]) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("近六个月" + type.rawValue).font(.headline)
+        let color: Color = type == .received ? PaperTheme.green : type == .paid ? PaperTheme.red : PaperTheme.blue
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("近六个月" + metric).font(.headline)
             Chart(totals) { total in
-                BarMark(x: .value("月份", total.date.formatted(.dateTime.month(.twoDigits))), y: .value("金额", total.amount))
-                    .foregroundStyle(total.id == 5 ? PaperTheme.accent : PaperTheme.accent.opacity(0.28))
+                BarMark(x: .value("月份", total.date.formatted(.dateTime.month(.twoDigits))),
+                        y: .value("金额", total.amount), width: .ratio(0.58))
+                    .cornerRadius(5)
+                    .foregroundStyle(total.id == 5 ? color : color.opacity(0.28))
                     .accessibilityLabel(total.date.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))))
-                    .accessibilityValue((parent.map { $0 + "，" } ?? "") + type.rawValue + total.amount.asCurrency)
+                    .accessibilityValue((parent.map { $0 + "，" } ?? "") + metric + total.amount.asCurrency)
             }.frame(height: 170)
             DisclosureGroup("查看每月金额") {
                 ForEach(totals) { total in
                     AdaptiveRow {
                         Text(total.date.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))))
-                        AdaptiveSpacer(); MoneyText(value: total.amount)
+                        AdaptiveSpacer(); MoneyText(value: total.amount, design: .rounded)
                     }.padding(.vertical, 6).accessibilityElement(children: .combine)
                 }
             }.font(.subheadline)
         }
-        .padding(.vertical, 16)
+        .ledgerPanel()
     }
     private func percent(_ value: Double) -> String { String(format: "%.1f%%", value * 100) }
 }
@@ -160,18 +200,17 @@ struct StatsTransactions: View {
     @Query private var subscriptions: [SubscriptionModel]
     @State private var editing: TxRecord?
     @State private var editingSubscription: SubscriptionModel?
-    let ledger: String; let month: Date; let type: TransactionType; let parent: String; let child: String
-    private var scoped: [TxRecord] {
-        LedgerAnalytics.records(records, ledger: ledger, month: month, type: type, parent: parent)
-            .filter { ($0.subcategoryName.isEmpty ? "未分子类" : $0.subcategoryName) == child }
-    }
+    let ledger: String?; let month: Date; let type: StatsMetric; let parent: String; let child: String
     var body: some View {
-        let scoped = self.scoped
+        let series = StatsSeries(records, subscriptions: subscriptions, ledger: ledger, metric: type)
+        let scoped = series.inMonth(month, parent: parent)
+            .filter { ($0.subcategoryName.isEmpty ? "未分子类" : $0.subcategoryName) == child }
+            .sorted { series.date($0) > series.date($1) }
         PaperList {
             Section {
-                Text(month.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))) + " · " + parent)
-                    .font(.subheadline).foregroundStyle(.secondary)
-                MoneyText(value: scoped.reduce(0) { $0 + $1.amount }, style: .title)
+                Text(month.formatted(.dateTime.year().month(.wide).locale(Locale(identifier: "zh_CN"))) + " · " + parent + " · " + type.rawValue)
+                    .font(.subheadline).foregroundStyle(PaperTheme.muted)
+                MoneyText(value: series.total(scoped), style: .title, design: .rounded).fontWeight(.semibold)
             }
             ForEach(scoped) { record in
                 let subscription = record.isSubscription ? subscriptions.first { $0.uid == record.subscriptionUID } : nil
@@ -180,8 +219,8 @@ struct StatsTransactions: View {
                     else { editing = record }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(record.date.asDayTitle).font(.caption).foregroundStyle(.secondary)
-                        TransactionRow(transaction: record, subscription: subscription)
+                        Text(series.date(record).asDayTitle).font(.caption).foregroundStyle(PaperTheme.muted)
+                        TransactionRow(transaction: record, subscription: subscription, displayedAmount: series.amount(record))
                     }
                 }.buttonStyle(.plain).listRowBackground(PaperTheme.surface)
             }

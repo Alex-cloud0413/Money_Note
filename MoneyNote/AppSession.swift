@@ -23,7 +23,7 @@ final class AppSession: ObservableObject {
     @Published var cloudStatus = "等待 iCloud 同步状态"
     @Published var lastCloudSuccess: Date?
     @Published var lastSaved: Date?
-    @Published var selectedRecord: PersistentIdentifier?
+    @Published var transactionSaveRevision = 0
     private var noticeTask: Task<Void, Never>?
     private var cloudEvents: Set<UUID> = []
 
@@ -49,7 +49,7 @@ final class AppSession: ObservableObject {
     }
     @discardableResult
     func delete(_ records: [TxRecord], in context: ModelContext) -> Bool {
-        let records = records.filter { !$0.isTrashed }
+        let records = records.filter(\.isActiveTransaction)
         guard !records.isEmpty else { return false }
         let deletedAt = Date.now
         for record in records { record.deletedAt = deletedAt }
